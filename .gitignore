@@ -1,9 +1,23 @@
 # Credentials / config
 config.json
+config.json.lock
 
 # Email directory
 emails/
 
+# Claude Code local settings
+.claude/
+
 # Python
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+
+# OS files
+.DS_Store
+Thumbs.db
