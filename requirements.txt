@@ -1,0 +1,5 @@
+Flask>=3.0,<4.0
+APScheduler>=3.10,<4.0
+requests>=2.31,<3.0
+mutagen>=1.47,<2.0
+filelock>=3.13,<4.0

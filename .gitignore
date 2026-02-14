@@ -1,0 +1,9 @@
+# Credentials / config
+config.json
+
+# Email directory
+emails/
+
+# Python
+__pycache__/
+*.pyc

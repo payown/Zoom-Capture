@@ -1,0 +1,335 @@
+{% extends "base.html" %}
+{% block title %}Accounts - Zoom Capture{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2>Zoom Accounts</h2>
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#accountModal"
+            onclick="openAccountModal()">
+        <i class="bi bi-plus-circle"></i> Add Account
+    </button>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-hover" aria-label="Zoom accounts" id="accountsTable">
+        <thead>
+            <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Account ID</th>
+                <th scope="col">Client ID</th>
+                <th scope="col">Enabled</th>
+                <th scope="col">Last Run</th>
+                <th scope="col">Actions</th>
+            </tr>
+        </thead>
+        <tbody id="accountsBody">
+            {% for account in accounts %}
+            <tr id="row-{{ account.id }}">
+                <td>{{ account.custom_name }}</td>
+                <td><code>{{ account.account_id[:8] }}...</code></td>
+                <td><code>{{ account.client_id[:8] }}...</code></td>
+                <td>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch"
+                               id="toggle-{{ account.id }}"
+                               {% if account.enabled %}checked{% endif %}
+                               onchange="toggleAccount('{{ account.id }}')"
+                               aria-label="Enable or disable {{ account.custom_name }}">
+                    </div>
+                </td>
+                <td class="small text-muted">
+                    {{ account.last_successful_run[:10] if account.last_successful_run else "Never" }}
+                </td>
+                <td>
+                    <div class="btn-group btn-group-sm">
+                        <button class="btn btn-outline-primary" title="Edit"
+                                onclick="editAccount('{{ account.id }}')" aria-label="Edit {{ account.custom_name }}">
+                            <i class="bi bi-pencil"></i>
+                        </button>
+                        <button class="btn btn-outline-info" title="Test Connection"
+                                onclick="testConnection('{{ account.id }}')"
+                                aria-label="Test connection for {{ account.custom_name }}"
+                                id="test-btn-{{ account.id }}">
+                            <i class="bi bi-plug"></i>
+                        </button>
+                        <button class="btn btn-outline-danger" title="Delete"
+                                onclick="confirmDelete('{{ account.id }}', '{{ account.custom_name }}')"
+                                aria-label="Delete {{ account.custom_name }}">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if not accounts %}
+<div class="text-center text-muted py-5">
+    <i class="bi bi-people" style="font-size: 3rem;"></i>
+    <p class="mt-2">No accounts configured. Add your first Zoom account to get started.</p>
+</div>
+{% endif %}
+
+<!-- Account Modal -->
+<div class="modal fade" id="accountModal" tabindex="-1" aria-labelledby="accountModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="accountModalLabel">Add Account</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <ul class="nav nav-tabs mb-3" id="accountModalTabs" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link active" id="credentials-tab" data-bs-toggle="tab"
+                                data-bs-target="#credentials-pane" type="button" role="tab"
+                                aria-controls="credentials-pane" aria-selected="true">
+                            <i class="bi bi-key"></i> Credentials
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="directions-tab" data-bs-toggle="tab"
+                                data-bs-target="#directions-pane" type="button" role="tab"
+                                aria-controls="directions-pane" aria-selected="false">
+                            <i class="bi bi-info-circle"></i> Setup Directions
+                        </button>
+                    </li>
+                </ul>
+                <div class="tab-content" id="accountModalTabContent">
+                    <div class="tab-pane fade show active" id="credentials-pane" role="tabpanel"
+                         aria-labelledby="credentials-tab">
+                        <form id="accountForm" novalidate>
+                            <input type="hidden" id="accountEditId" value="">
+                            <div class="mb-3">
+                                <label for="accountName" class="form-label">Custom Name <span class="text-danger">*</span></label>
+                                <input type="text" class="form-control" id="accountName" required
+                                       placeholder="e.g., ACB Main">
+                                <div class="invalid-feedback">Name is required.</div>
+                            </div>
+                            <div class="mb-3">
+                                <label for="zoomAccountId" class="form-label">Zoom Account ID <span class="text-danger">*</span></label>
+                                <input type="text" class="form-control" id="zoomAccountId" required
+                                       placeholder="Zoom Account ID from S2S app">
+                                <div class="invalid-feedback">Account ID is required.</div>
+                            </div>
+                            <div class="mb-3">
+                                <label for="zoomClientId" class="form-label">Client ID <span class="text-danger">*</span></label>
+                                <input type="text" class="form-control" id="zoomClientId" required
+                                       placeholder="OAuth Client ID">
+                                <div class="invalid-feedback">Client ID is required.</div>
+                            </div>
+                            <div class="mb-3">
+                                <label for="zoomClientSecret" class="form-label">Client Secret <span class="text-danger">*</span></label>
+                                <input type="password" class="form-control" id="zoomClientSecret" required
+                                       placeholder="OAuth Client Secret">
+                                <div class="invalid-feedback">Client Secret is required.</div>
+                            </div>
+                        </form>
+                    </div>
+                    <div class="tab-pane fade" id="directions-pane" role="tabpanel"
+                         aria-labelledby="directions-tab">
+                        <div class="small">
+                            <p>This application uses Zoom's <strong>Server-to-Server (S2S) OAuth</strong> to access cloud recordings.
+                               Follow these steps to create an app and obtain your credentials.</p>
+
+                            <h6>1. Create a Server-to-Server OAuth App</h6>
+                            <ol>
+                                <li>Sign in to the <a href="https://marketplace.zoom.us/" target="_blank" rel="noopener">Zoom App Marketplace</a>
+                                    as an account owner or admin.</li>
+                                <li>Click <strong>Develop</strong> in the top menu, then select <strong>Build App</strong>.</li>
+                                <li>Find <strong>Server-to-Server OAuth</strong> and click <strong>Create</strong>.</li>
+                                <li>Enter a name for your app (e.g., "Recording Archival") and click <strong>Create</strong>.</li>
+                            </ol>
+
+                            <h6>2. Get Your Credentials</h6>
+                            <p>After creating the app, the <strong>App Credentials</strong> page displays three values you'll need:</p>
+                            <ul>
+                                <li><strong>Account ID</strong> &mdash; enter this in the <em>Zoom Account ID</em> field</li>
+                                <li><strong>Client ID</strong> &mdash; enter this in the <em>Client ID</em> field</li>
+                                <li><strong>Client Secret</strong> &mdash; enter this in the <em>Client Secret</em> field</li>
+                            </ul>
+                            <div class="alert alert-warning py-2 mb-2">
+                                <i class="bi bi-exclamation-triangle"></i>
+                                Copy the Client Secret immediately &mdash; it cannot be viewed again after leaving the page (though you can regenerate it).
+                            </div>
+
+                            <h6>3. Fill in App Information</h6>
+                            <p>Navigate to the <strong>Information</strong> section and provide the required fields:
+                               <em>Company Name</em>, <em>Developer Name</em>, and <em>Developer Email</em>.</p>
+
+                            <h6>4. Add Required Scopes</h6>
+                            <p>Navigate to the <strong>Scopes</strong> section, click <strong>Add Scopes</strong>, and add the following:</p>
+                            <ul>
+                                <li><code>cloud_recording:read:list_user_recordings</code> &mdash; list recordings for a user</li>
+                                <li><code>cloud_recording:read:list_recording_files</code> &mdash; access recording file download URLs</li>
+                                <li><code>user:read:user</code> &mdash; read user info (used for connection testing)</li>
+                            </ul>
+                            <p class="text-muted">Tip: search for "cloud_recording" and "user" in the scope picker to find these quickly.</p>
+
+                            <h6>5. Activate the App</h6>
+                            <p>Click <strong>Activate your app</strong>. Resolve any validation errors shown before activation.
+                               Once activated, return to the <strong>Credentials</strong> tab and enter the three values from step 2.</p>
+
+                            <hr>
+                            <p class="text-muted mb-0">
+                                <i class="bi bi-book"></i>
+                                Full documentation:
+                                <a href="https://developers.zoom.us/docs/internal-apps/create/" target="_blank" rel="noopener">Create an internal app</a>
+                                &middot;
+                                <a href="https://developers.zoom.us/docs/internal-apps/s2s-oauth/" target="_blank" rel="noopener">S2S OAuth guide</a>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" onclick="saveAccount()">
+                    <i class="bi bi-check-lg"></i> Save
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Delete Confirmation Modal -->
+<div class="modal fade" id="deleteModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-sm">
+        <div class="modal-content">
+            <div class="modal-header bg-danger text-white">
+                <h5 class="modal-title" id="deleteModalLabel">Confirm Delete</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>Delete account <strong id="deleteAccountName"></strong>?</p>
+                <p class="small text-muted">This cannot be undone.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger" id="deleteConfirmBtn" onclick="deleteAccount()">
+                    <i class="bi bi-trash"></i> Delete
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let deleteTargetId = null;
+
+    function openAccountModal(editId) {
+        document.getElementById('accountEditId').value = '';
+        document.getElementById('accountForm').reset();
+        document.getElementById('accountModalLabel').textContent = 'Add Account';
+        document.getElementById('zoomAccountId').disabled = false;
+        document.getElementById('accountForm').classList.remove('was-validated');
+        // Reset to Credentials tab
+        const credTab = document.getElementById('credentials-tab');
+        if (credTab) bootstrap.Tab.getOrCreateInstance(credTab).show();
+    }
+
+    function editAccount(accountId) {
+        apiFetch('/api/accounts/' + accountId).then(account => {
+            document.getElementById('accountEditId').value = account.id;
+            document.getElementById('accountName').value = account.custom_name;
+            document.getElementById('zoomAccountId').value = account.account_id;
+            document.getElementById('zoomAccountId').disabled = true;
+            document.getElementById('zoomClientId').value = account.client_id;
+            document.getElementById('zoomClientSecret').value = '';
+            document.getElementById('zoomClientSecret').placeholder = 'Leave blank to keep current secret';
+            document.getElementById('zoomClientSecret').required = false;
+            document.getElementById('accountModalLabel').textContent = 'Edit Account';
+            new bootstrap.Modal(document.getElementById('accountModal')).show();
+        }).catch(err => {
+            showToast('Failed to load account: ' + err.message, 'danger');
+        });
+    }
+
+    function saveAccount() {
+        const form = document.getElementById('accountForm');
+        const editId = document.getElementById('accountEditId').value;
+
+        // For edits, secret is optional
+        if (!editId) {
+            document.getElementById('zoomClientSecret').required = true;
+        }
+
+        if (!form.checkValidity()) {
+            form.classList.add('was-validated');
+            // Switch to Credentials tab so the user sees validation errors
+            const credTab = document.getElementById('credentials-tab');
+            if (credTab) bootstrap.Tab.getOrCreateInstance(credTab).show();
+            return;
+        }
+
+        const data = {
+            custom_name: document.getElementById('accountName').value,
+            account_id: document.getElementById('zoomAccountId').value,
+            client_id: document.getElementById('zoomClientId').value,
+        };
+
+        const secret = document.getElementById('zoomClientSecret').value;
+        if (secret) {
+            data.client_secret = secret;
+        }
+
+        const url = editId ? '/api/accounts/' + editId : '/api/accounts';
+        const method = editId ? 'PUT' : 'POST';
+
+        apiFetch(url, { method, body: JSON.stringify(data) }).then(() => {
+            showToast(editId ? 'Account updated successfully' : 'Account added successfully');
+            location.reload();
+        }).catch(err => {
+            showToast('Failed to save account: ' + err.message, 'danger');
+        });
+    }
+
+    function toggleAccount(accountId) {
+        apiFetch('/api/accounts/' + accountId + '/toggle', { method: 'PATCH' }).then(account => {
+            showToast(account.custom_name + ' ' + (account.enabled ? 'enabled' : 'disabled'));
+        }).catch(err => {
+            showToast('Failed to toggle account: ' + err.message, 'danger');
+            location.reload();
+        });
+    }
+
+    function testConnection(accountId) {
+        const btn = document.getElementById('test-btn-' + accountId);
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+
+        apiFetch('/api/accounts/' + accountId + '/test', { method: 'POST' }).then(result => {
+            if (result.success) {
+                showToast('Connection successful!');
+            } else {
+                showToast('Connection failed: ' + result.error, 'danger');
+            }
+        }).catch(err => {
+            showToast('Test failed: ' + err.message, 'danger');
+        }).finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-plug"></i>';
+        });
+    }
+
+    function confirmDelete(accountId, accountName) {
+        deleteTargetId = accountId;
+        document.getElementById('deleteAccountName').textContent = accountName;
+        new bootstrap.Modal(document.getElementById('deleteModal')).show();
+    }
+
+    function deleteAccount() {
+        if (!deleteTargetId) return;
+        apiFetch('/api/accounts/' + deleteTargetId, { method: 'DELETE' }).then(() => {
+            showToast('Account deleted');
+            location.reload();
+        }).catch(err => {
+            showToast('Failed to delete: ' + err.message, 'danger');
+        });
+    }
+</script>
+{% endblock %}

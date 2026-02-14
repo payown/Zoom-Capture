@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.zoomcapture.archival</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/zoom-capture/venv/bin/python</string>
+        <string>/opt/zoom-capture/app.py</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/opt/zoom-capture</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/zoom-capture/stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/zoom-capture/stderr.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>FLASK_SECRET_KEY</key>
+        <string>CHANGE_ME_TO_RANDOM_SECRET</string>
+    </dict>
+</dict>
+</plist>

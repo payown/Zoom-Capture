@@ -1,0 +1,15 @@
+[Unit]
+Description=Zoom Recording Archival Service
+After=network.target
+
+[Service]
+Type=simple
+User=zoom-archival
+WorkingDirectory=/opt/zoom-capture
+ExecStart=/opt/zoom-capture/venv/bin/python app.py
+Restart=always
+RestartSec=10
+Environment=FLASK_SECRET_KEY=CHANGE_ME_TO_RANDOM_SECRET
+
+[Install]
+WantedBy=multi-user.target

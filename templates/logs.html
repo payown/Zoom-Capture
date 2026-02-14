@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Logs - Zoom Capture{% endblock %}
+
+{% block content %}
+<h2 class="mb-4">Logs</h2>
+
+<div class="row mb-3">
+    <div class="col-auto">
+        <label for="logDate" class="form-label visually-hidden">Log Date</label>
+        <input type="date" class="form-control" id="logDate"
+               value="{{ today }}" aria-label="Select log date">
+    </div>
+    <div class="col-auto">
+        <div class="form-check mt-2">
+            <input class="form-check-input" type="checkbox" id="errorsOnly" aria-label="Show errors only">
+            <label class="form-check-label" for="errorsOnly">Errors Only</label>
+        </div>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-primary" onclick="loadLog()">
+            <i class="bi bi-arrow-clockwise"></i> Load
+        </button>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-outline-secondary" onclick="downloadLog()" id="downloadBtn" disabled>
+            <i class="bi bi-download"></i> Download
+        </button>
+    </div>
+    <div class="col-auto">
+        <div class="form-check mt-2">
+            <input class="form-check-input" type="checkbox" id="autoRefresh" aria-label="Auto-refresh every 30 seconds">
+            <label class="form-check-label" for="autoRefresh">Auto-refresh (30s)</label>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-body p-0">
+        <div class="log-viewer" id="logContent" aria-label="Log file contents" role="log">
+            <p class="text-muted p-3">Select a date and click Load to view logs.</p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let autoRefreshInterval = null;
+
+    function loadLog() {
+        const logDate = document.getElementById('logDate').value;
+        const errorsOnly = document.getElementById('errorsOnly').checked;
+        const logContent = document.getElementById('logContent');
+
+        if (!logDate) {
+            showToast('Select a date first', 'warning');
+            return;
+        }
+
+        // Format date as YYYYMMDD for API
+        const dateFormatted = logDate.replace(/-/g, '');
+
+        logContent.innerHTML = '<p class="text-muted p-3">Loading...</p>';
+
+        apiFetch('/api/logs/' + dateFormatted + (errorsOnly ? '?errors_only=true' : ''))
+            .then(data => {
+                if (data.content) {
+                    logContent.innerHTML = '<pre>' + escapeHtml(data.content) + '</pre>';
+                    document.getElementById('downloadBtn').disabled = false;
+                } else {
+                    logContent.innerHTML = '<p class="text-muted p-3">No log file found for this date.</p>';
+                    document.getElementById('downloadBtn').disabled = true;
+                }
+            })
+            .catch(err => {
+                logContent.innerHTML = '<p class="text-danger p-3">Failed to load log: ' + escapeHtml(err.message) + '</p>';
+                document.getElementById('downloadBtn').disabled = true;
+            });
+    }
+
+    function downloadLog() {
+        const logDate = document.getElementById('logDate').value;
+        if (!logDate) return;
+        const dateFormatted = logDate.replace(/-/g, '');
+        window.location.href = '/api/logs/' + dateFormatted + '/download';
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    // Auto-refresh
+    document.getElementById('autoRefresh').addEventListener('change', function() {
+        if (this.checked) {
+            loadLog();
+            autoRefreshInterval = setInterval(loadLog, 30000);
+        } else {
+            if (autoRefreshInterval) {
+                clearInterval(autoRefreshInterval);
+                autoRefreshInterval = null;
+            }
+        }
+    });
+</script>
+{% endblock %}

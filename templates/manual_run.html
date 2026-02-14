@@ -1,0 +1,272 @@
+{% extends "base.html" %}
+{% block title %}Manual Run - Zoom Capture{% endblock %}
+
+{% block content %}
+<h2 class="mb-4">Manual Run</h2>
+
+<div class="row">
+    <div class="col-lg-8">
+        <div class="card mb-4">
+            <div class="card-body">
+                <form id="manualRunForm">
+                    <!-- Download Mode Toggle -->
+                    <div class="mb-3">
+                        <label class="form-label">Download Mode</label>
+                        <div class="btn-group w-100" role="group" aria-label="Download mode">
+                            <input type="radio" class="btn-check" name="downloadMode"
+                                   id="modeSingleDate" value="single" checked
+                                   onchange="toggleDownloadMode()">
+                            <label class="btn btn-outline-primary" for="modeSingleDate">
+                                <i class="bi bi-calendar-event"></i> Single Date
+                            </label>
+                            <input type="radio" class="btn-check" name="downloadMode"
+                                   id="modeDownloadAll" value="all"
+                                   onchange="toggleDownloadMode()">
+                            <label class="btn btn-outline-primary" for="modeDownloadAll">
+                                <i class="bi bi-cloud-arrow-down"></i> Download All Recordings
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Single Date Options -->
+                    <div id="singleDateSection">
+                        <div class="mb-3">
+                            <label for="targetDate" class="form-label">Recording Date</label>
+                            <input type="date" class="form-control" id="targetDate"
+                                   value="{{ yesterday }}" style="max-width: 250px;"
+                                   aria-label="Date to download recordings for">
+                            <div class="form-text">Download recordings from this date.</div>
+                        </div>
+                    </div>
+
+                    <!-- Download All Info -->
+                    <div id="downloadAllSection" class="d-none">
+                        <div class="alert alert-info mb-3">
+                            <i class="bi bi-info-circle"></i>
+                            <strong>Download All Recordings</strong>
+                            <p class="mb-0 mt-1">
+                                This will query the Zoom API going back up to 6 months and
+                                download every recording currently available in the selected
+                                accounts. Files will be organized into date folders just as if
+                                the scheduler had captured them on their original recording date.
+                                Already-downloaded recordings will be skipped.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label">Accounts</label>
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="selectAll"
+                                   checked onchange="toggleAllAccounts(this.checked)"
+                                   aria-label="Select all accounts">
+                            <label class="form-check-label fw-bold" for="selectAll">All Enabled Accounts</label>
+                        </div>
+                        <div id="accountCheckboxes" class="ms-4">
+                            {% for account in accounts %}
+                            <div class="form-check">
+                                <input class="form-check-input account-checkbox" type="checkbox"
+                                       value="{{ account.id }}" id="acct-{{ account.id }}"
+                                       {% if account.enabled %}checked{% endif %}
+                                       aria-label="Include {{ account.custom_name }}">
+                                <label class="form-check-label" for="acct-{{ account.id }}">
+                                    {{ account.custom_name }}
+                                    {% if not account.enabled %}
+                                        <span class="badge bg-secondary">disabled</span>
+                                    {% endif %}
+                                </label>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <button type="button" class="btn btn-primary btn-lg" onclick="startRun()" id="startBtn">
+                        <i class="bi bi-play-fill"></i> Start Download
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Progress -->
+        <div class="card d-none" id="progressCard">
+            <div class="card-header">
+                <i class="bi bi-arrow-repeat"></i> Download Progress
+            </div>
+            <div class="card-body">
+                <div id="progressContent">
+                    <div class="d-flex align-items-center">
+                        <div class="spinner-border text-primary me-3" role="status">
+                            <span class="visually-hidden">Running...</span>
+                        </div>
+                        <div>
+                            <strong id="progressAccount">Starting...</strong>
+                            <br>
+                            <small class="text-muted" id="progressOperation"></small>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Results -->
+        <div class="card d-none mt-3" id="resultsCard">
+            <div class="card-header" id="resultsHeader">
+                <i class="bi bi-check-circle"></i> Results
+            </div>
+            <div class="card-body" id="resultsContent"></div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card">
+            <div class="card-header">
+                <i class="bi bi-info-circle"></i> About Manual Runs
+            </div>
+            <div class="card-body small">
+                <p>Manual runs download recordings for the selected date from chosen accounts.</p>
+                <p>The scheduled daily job automatically downloads yesterday's recordings. Use manual runs to:</p>
+                <ul>
+                    <li>Re-download a specific date</li>
+                    <li>Process recordings for a single account</li>
+                    <li>Catch up on missed days</li>
+                </ul>
+                <hr>
+                <p><strong>Download All Recordings</strong> queries every recording currently stored in the Zoom
+                    account (up to 6 months back) and downloads them all, organized into date folders as if
+                    they had been captured by the daily schedule.</p>
+                <p class="text-muted mb-0">Already-downloaded recordings will be skipped.</p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let pollInterval = null;
+
+    function toggleDownloadMode() {
+        const isAll = document.getElementById('modeDownloadAll').checked;
+        document.getElementById('singleDateSection').classList.toggle('d-none', isAll);
+        document.getElementById('downloadAllSection').classList.toggle('d-none', !isAll);
+    }
+
+    function toggleAllAccounts(checked) {
+        document.querySelectorAll('.account-checkbox').forEach(cb => {
+            cb.checked = checked;
+        });
+    }
+
+    function startRun() {
+        const isDownloadAll = document.getElementById('modeDownloadAll').checked;
+        const targetDate = document.getElementById('targetDate').value;
+
+        if (!isDownloadAll && !targetDate) {
+            showToast('Select a date', 'warning');
+            return;
+        }
+
+        const selectAll = document.getElementById('selectAll').checked;
+        let accountIds = null;
+        if (!selectAll) {
+            accountIds = [];
+            document.querySelectorAll('.account-checkbox:checked').forEach(cb => {
+                accountIds.push(cb.value);
+            });
+            if (accountIds.length === 0) {
+                showToast('Select at least one account', 'warning');
+                return;
+            }
+        }
+
+        const confirmMsg = isDownloadAll
+            ? 'Download ALL recordings from the selected accounts? This may take a while.'
+            : 'Start downloading recordings for ' + targetDate + '?';
+
+        if (!confirm(confirmMsg)) {
+            return;
+        }
+
+        const data = {};
+        if (isDownloadAll) {
+            data.download_all = true;
+        } else {
+            data.date = targetDate;
+        }
+        if (accountIds) data.account_ids = accountIds;
+
+        document.getElementById('startBtn').disabled = true;
+        document.getElementById('progressCard').classList.remove('d-none');
+        document.getElementById('resultsCard').classList.add('d-none');
+
+        apiFetch('/api/manual-run', {
+            method: 'POST',
+            body: JSON.stringify(data),
+        }).then(() => {
+            pollInterval = setInterval(checkProgress, 2000);
+        }).catch(err => {
+            showToast('Failed to start: ' + err.message, 'danger');
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('progressCard').classList.add('d-none');
+        });
+    }
+
+    function checkProgress() {
+        apiFetch('/api/status').then(status => {
+            if (status.is_running) {
+                document.getElementById('progressAccount').textContent =
+                    status.current_account || 'Processing...';
+                document.getElementById('progressOperation').textContent =
+                    status.current_operation || '';
+            } else {
+                clearInterval(pollInterval);
+                pollInterval = null;
+                document.getElementById('startBtn').disabled = false;
+                document.getElementById('progressCard').classList.add('d-none');
+                showResults(status.last_run);
+            }
+        }).catch(() => {});
+    }
+
+    function showResults(lastRun) {
+        if (!lastRun) return;
+
+        const card = document.getElementById('resultsCard');
+        const header = document.getElementById('resultsHeader');
+        const content = document.getElementById('resultsContent');
+        card.classList.remove('d-none');
+
+        const hasErrors = lastRun.errors && lastRun.errors.length > 0;
+        header.className = 'card-header ' + (hasErrors ? 'bg-warning' : 'bg-success text-white');
+        header.innerHTML = hasErrors
+            ? '<i class="bi bi-exclamation-triangle"></i> Completed with Errors'
+            : '<i class="bi bi-check-circle"></i> Completed Successfully';
+
+        let html = '<div class="row text-center mb-3">';
+        html += '<div class="col"><h4>' + lastRun.recordings_downloaded + '</h4><small class="text-muted">Downloaded</small></div>';
+        html += '<div class="col"><h4>' + lastRun.recordings_skipped + '</h4><small class="text-muted">Skipped</small></div>';
+        html += '<div class="col"><h4>' + lastRun.accounts_processed + '</h4><small class="text-muted">Accounts</small></div>';
+        html += '<div class="col"><h4>' + (lastRun.errors ? lastRun.errors.length : 0) + '</h4><small class="text-muted">Errors</small></div>';
+        html += '</div>';
+
+        if (hasErrors) {
+            html += '<table class="table table-sm"><thead><tr><th>Account</th><th>Meeting</th><th>Error</th></tr></thead><tbody>';
+            lastRun.errors.forEach(err => {
+                html += '<tr><td>' + escapeHtml(err.account) + '</td>';
+                html += '<td>' + escapeHtml(err.meeting || 'N/A') + '</td>';
+                html += '<td><span class="badge bg-danger">' + escapeHtml(err.type) + '</span> ' + escapeHtml(err.error || '') + '</td></tr>';
+            });
+            html += '</tbody></table>';
+        }
+
+        content.innerHTML = html;
+    }
+
+    function escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+</script>
+{% endblock %}

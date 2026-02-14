@@ -1,0 +1,119 @@
+/* Zoom Capture - Custom Styles */
+
+/* Status indicators */
+.status-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+.status-running {
+    background-color: #198754;
+    box-shadow: 0 0 6px rgba(25, 135, 84, 0.6);
+    animation: pulse 2s infinite;
+}
+
+.status-stopped {
+    background-color: #dc3545;
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}
+
+/* Dashboard cards */
+.card {
+    border-radius: 8px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.card-subtitle {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* Log viewer */
+.log-viewer {
+    max-height: 600px;
+    overflow-y: auto;
+    background-color: #1e1e1e;
+    color: #d4d4d4;
+    border-radius: 0 0 8px 8px;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+.log-viewer pre {
+    margin: 0;
+    padding: 1rem;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    color: inherit;
+    background: none;
+}
+
+.log-viewer .text-muted {
+    color: #808080 !important;
+}
+
+.log-viewer .text-danger {
+    color: #f48771 !important;
+}
+
+/* Table improvements */
+.table th {
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: #6c757d;
+    font-weight: 600;
+}
+
+/* Form switch sizing */
+.form-check-input:checked {
+    background-color: #198754;
+    border-color: #198754;
+}
+
+/* Toast positioning */
+.toast-container {
+    z-index: 1090;
+}
+
+/* Footer */
+.footer {
+    position: fixed;
+    bottom: 0;
+    width: 100%;
+}
+
+main {
+    padding-bottom: 60px;
+}
+
+/* Responsive */
+@media (max-width: 768px) {
+    .btn-group-sm .btn {
+        padding: 0.2rem 0.4rem;
+    }
+
+    .table-responsive {
+        font-size: 0.85rem;
+    }
+}
+
+/* Badge in account table */
+.badge {
+    font-weight: 500;
+}
+
+/* Modal improvements */
+.modal-header .btn-close-white {
+    filter: invert(1) grayscale(100%) brightness(200%);
+}
