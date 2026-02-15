@@ -9,7 +9,10 @@ WorkingDirectory=/opt/zoom-capture
 ExecStart=/opt/zoom-capture/venv/bin/python app.py
 Restart=always
 RestartSec=10
-Environment=FLASK_SECRET_KEY=CHANGE_ME_TO_RANDOM_SECRET
+# Generate with: python -c "import secrets; print(secrets.token_hex(32))"
+Environment=FLASK_SECRET_KEY=<GENERATE_AND_PASTE_A_64_CHAR_HEX_SECRET>
+# Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+Environment=ZOOM_CAPTURE_ENCRYPTION_KEY=<GENERATE_AND_PASTE_A_FERNET_KEY>
 
 [Install]
 WantedBy=multi-user.target

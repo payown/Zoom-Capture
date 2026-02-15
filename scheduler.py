@@ -1,6 +1,8 @@
 """Background scheduler service for automated Zoom recording downloads."""
 
 import logging
+import logging.handlers
+import re
 import threading
 import time
 from datetime import datetime, date, timedelta
@@ -19,6 +21,29 @@ logger = logging.getLogger(__name__)
 JOB_ID = "daily_recording_download"
 MAX_DOWNLOAD_RETRIES = 3
 RETRY_WAIT_SECONDS = 5
+LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MB per log file
+LOG_BACKUP_COUNT = 10  # Keep 10 rotated log files
+
+
+def sanitize_topic(topic: str) -> str:
+    """Sanitize a meeting topic for safe logging.
+
+    Truncates long topics and redacts anything that looks like it could
+    be an email, phone number, or SSN-like pattern.
+    """
+    if not topic:
+        return "Untitled"
+    # Redact email addresses
+    sanitized = re.sub(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}',
+                       '[EMAIL]', topic)
+    # Redact phone number patterns
+    sanitized = re.sub(r'\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b', '[PHONE]', sanitized)
+    # Redact SSN-like patterns
+    sanitized = re.sub(r'\b\d{3}-\d{2}-\d{4}\b', '[REDACTED]', sanitized)
+    # Truncate
+    if len(sanitized) > 80:
+        sanitized = sanitized[:80] + "..."
+    return sanitized
 
 
 class DownloadResult:
@@ -264,7 +289,7 @@ class SchedulerService:
 
                         with self._status_lock:
                             self._status["current_operation"] = (
-                                f"downloading: {rec['meeting_topic']}"
+                                f"downloading: {sanitize_topic(rec['meeting_topic'])}"
                             )
 
                         # Determine recording date for file organization
@@ -459,7 +484,7 @@ class SchedulerService:
 
     def _write_log_file(self, result: DownloadResult,
                         target_date: Optional[date]) -> None:
-        """Write a summary log file for the run."""
+        """Write a summary log file for the run using rotating file handler."""
         settings = self._config.get_settings()
         log_path = settings.get("log_path", "")
         if not log_path:
@@ -471,31 +496,38 @@ class SchedulerService:
         date_str = datetime.now().strftime("%Y%m%d")
         log_file = log_dir / f"zoom_archival_{date_str}.log"
 
-        lines = []
+        # Use a rotating file handler to prevent unbounded log growth
+        run_logger = logging.getLogger(f"zoom_capture.run.{date_str}")
+        if not run_logger.handlers:
+            handler = logging.handlers.RotatingFileHandler(
+                str(log_file),
+                maxBytes=LOG_MAX_BYTES,
+                backupCount=LOG_BACKUP_COUNT,
+                encoding="utf-8",
+            )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            run_logger.addHandler(handler)
+            run_logger.setLevel(logging.INFO)
+
         if target_date:
             date_desc = f"On {target_date.strftime('%B %d, %Y')}"
         else:
             date_desc = "Download All Recordings run"
-        lines.append(
-            f"{date_desc} we downloaded "
-            f"{result.recordings_downloaded} Zoom files across "
-            f"{result.accounts_processed} accounts.\n"
+        run_logger.info(
+            "%s we downloaded %d Zoom files across %d accounts.",
+            date_desc, result.recordings_downloaded,
+            result.accounts_processed,
         )
 
         for error in result.errors:
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             acct = error.get("account", "Unknown")
-            meeting = error.get("meeting", "N/A")
-            err_msg = error.get("error", "Unknown error")
+            meeting = sanitize_topic(error.get("meeting", "N/A"))
             err_type = error.get("type", "UNKNOWN")
-            lines.append(
-                f"[{timestamp}] ERROR - Account: {acct} - "
-                f"Meeting: {meeting} - {err_msg} - {err_type}\n"
+            run_logger.error(
+                "[%s] ERROR - Account: %s - Meeting: %s - %s",
+                timestamp, acct, meeting, err_type,
             )
-
-        # Append to existing log file (multiple runs per day possible)
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.writelines(lines)
 
         logger.info("Log written to %s", log_file)
 

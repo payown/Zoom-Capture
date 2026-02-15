@@ -1,6 +1,7 @@
 """Thread-safe configuration manager with atomic writes and file locking."""
 
 import json
+import logging
 import os
 import uuid
 import tempfile
@@ -8,7 +9,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from cryptography.fernet import Fernet, InvalidToken
 from filelock import FileLock
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
@@ -20,6 +24,9 @@ DEFAULT_CONFIG = {
     "downloaded_recordings": [],
 }
 
+# Fields that are encrypted at rest in config.json
+_ENCRYPTED_FIELDS = {"client_secret"}
+
 
 class ConfigManager:
     """Thread-safe configuration manager with atomic writes and file locking."""
@@ -28,11 +35,90 @@ class ConfigManager:
         self._config_path = config_path
         self._lock_path = config_path.parent / (config_path.name + ".lock")
         self._lock = FileLock(str(self._lock_path), timeout=10)
+        self._fernet = self._init_fernet()
+
+    @staticmethod
+    def _init_fernet() -> Optional[Fernet]:
+        """Initialise Fernet cipher from ZOOM_CAPTURE_ENCRYPTION_KEY env var.
+
+        The env var must be a URL-safe base64-encoded 32-byte key.
+        Generate one with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+        """
+        key = os.environ.get("ZOOM_CAPTURE_ENCRYPTION_KEY")
+        if not key:
+            logger.warning(
+                "ZOOM_CAPTURE_ENCRYPTION_KEY not set. "
+                "Credentials will be stored in plaintext. "
+                "Generate a key with: python -c "
+                "\"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            )
+            return None
+        try:
+            return Fernet(key.encode())
+        except Exception as e:
+            logger.error("Invalid ZOOM_CAPTURE_ENCRYPTION_KEY: %s", e)
+            return None
+
+    def _encrypt(self, value: str) -> str:
+        """Encrypt a string value. Returns 'enc:...' prefixed ciphertext."""
+        if not self._fernet or not value:
+            return value
+        token = self._fernet.encrypt(value.encode()).decode()
+        return f"enc:{token}"
+
+    def _decrypt(self, value: str) -> str:
+        """Decrypt a value if it has the 'enc:' prefix, otherwise return as-is."""
+        if not value or not value.startswith("enc:"):
+            return value
+        if not self._fernet:
+            logger.error("Cannot decrypt value: encryption key not configured")
+            return value
+        try:
+            return self._fernet.decrypt(value[4:].encode()).decode()
+        except InvalidToken:
+            logger.error("Failed to decrypt value - wrong key or corrupted data")
+            return value
+
+    def _encrypt_account(self, account: dict) -> dict:
+        """Return a copy of account with sensitive fields encrypted."""
+        encrypted = account.copy()
+        for field in _ENCRYPTED_FIELDS:
+            if field in encrypted and encrypted[field] and not encrypted[field].startswith("enc:"):
+                encrypted[field] = self._encrypt(encrypted[field])
+        return encrypted
+
+    def _decrypt_account(self, account: dict) -> dict:
+        """Return a copy of account with sensitive fields decrypted."""
+        decrypted = account.copy()
+        for field in _ENCRYPTED_FIELDS:
+            if field in decrypted and decrypted[field]:
+                decrypted[field] = self._decrypt(decrypted[field])
+        return decrypted
 
     def ensure_config_exists(self) -> None:
-        """Create config file with defaults if it does not exist."""
+        """Create config file with defaults if it does not exist.
+
+        Also migrates any plaintext secrets to encrypted form if an
+        encryption key is now available.
+        """
         if not self._config_path.exists():
             self.save(DEFAULT_CONFIG.copy())
+        elif self._fernet:
+            self._migrate_plaintext_secrets()
+
+    def _migrate_plaintext_secrets(self) -> None:
+        """Encrypt any plaintext secrets found in existing config."""
+        config = self.load()
+        migrated = False
+        for acct in config.get("accounts", []):
+            for field in _ENCRYPTED_FIELDS:
+                value = acct.get(field, "")
+                if value and not value.startswith("enc:"):
+                    acct[field] = self._encrypt(value)
+                    migrated = True
+        if migrated:
+            self.save(config)
+            logger.info("Migrated plaintext credentials to encrypted storage")
 
     def load(self) -> dict:
         """Acquire lock, read JSON, return dict."""
@@ -67,11 +153,11 @@ class ConfigManager:
     # --- Account CRUD ---
 
     def get_accounts(self) -> list[dict]:
-        """Return all accounts."""
-        return self.load().get("accounts", [])
+        """Return all accounts with sensitive fields decrypted."""
+        return [self._decrypt_account(a) for a in self.load().get("accounts", [])]
 
     def get_account(self, account_id: str) -> Optional[dict]:
-        """Return a single account by its UUID, or None."""
+        """Return a single account by its UUID (decrypted), or None."""
         for acct in self.get_accounts():
             if acct["id"] == account_id:
                 return acct
@@ -79,7 +165,7 @@ class ConfigManager:
 
     def add_account(self, name: str, account_id: str, client_id: str,
                     client_secret: str) -> dict:
-        """Create a new account entry and save."""
+        """Create a new account entry (encrypted at rest) and save."""
         config = self.load()
         new_account = {
             "id": str(uuid.uuid4()),
@@ -91,22 +177,24 @@ class ConfigManager:
             "created_at": datetime.now().isoformat(),
             "last_successful_run": None,
         }
-        config["accounts"].append(new_account)
+        config["accounts"].append(self._encrypt_account(new_account))
         self.save(config)
         return new_account
 
     def update_account(self, id: str, updates: dict) -> Optional[dict]:
-        """Update an existing account. Returns updated account or None."""
+        """Update an existing account. Returns updated (decrypted) account or None."""
         config = self.load()
-        for acct in config["accounts"]:
+        for i, acct in enumerate(config["accounts"]):
             if acct["id"] == id:
-                # Only update allowed fields
+                # Decrypt for modification, then re-encrypt
+                decrypted = self._decrypt_account(acct)
                 allowed = {"custom_name", "client_id", "client_secret", "enabled"}
                 for key in allowed:
                     if key in updates:
-                        acct[key] = updates[key]
+                        decrypted[key] = updates[key]
+                config["accounts"][i] = self._encrypt_account(decrypted)
                 self.save(config)
-                return acct
+                return decrypted
         return None
 
     def delete_account(self, account_id: str) -> bool:
@@ -122,13 +210,13 @@ class ConfigManager:
         return False
 
     def toggle_account(self, account_id: str) -> Optional[dict]:
-        """Flip the enabled boolean. Returns updated account or None."""
+        """Flip the enabled boolean. Returns updated (decrypted) account or None."""
         config = self.load()
-        for acct in config["accounts"]:
+        for i, acct in enumerate(config["accounts"]):
             if acct["id"] == account_id:
                 acct["enabled"] = not acct["enabled"]
                 self.save(config)
-                return acct
+                return self._decrypt_account(acct)
         return None
 
     # --- Settings ---
@@ -151,6 +239,19 @@ class ConfigManager:
                 config[key] = updates[key]
         self.save(config)
         return {k: config.get(k, "") for k in allowed}
+
+    # --- Authentication ---
+
+    def get_auth(self) -> dict:
+        """Return auth settings (password_hash and salt)."""
+        config = self.load()
+        return config.get("auth", {})
+
+    def set_auth(self, salt: str, password_hash: str) -> None:
+        """Store the dashboard password hash and salt."""
+        config = self.load()
+        config["auth"] = {"salt": salt, "password_hash": password_hash}
+        self.save(config)
 
     # --- Downloaded recordings tracking ---
 

@@ -1,15 +1,20 @@
 """Zoom Capture - Flask web application and entry point."""
 
+import hashlib
 import logging
 import os
 import secrets
 from datetime import date, datetime, timedelta
+from functools import wraps
 from pathlib import Path
 
 from flask import (
     Flask, render_template, request, jsonify, session,
-    send_file, abort,
+    send_file, abort, redirect, url_for,
 )
+
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 from config_manager import ConfigManager
 from scheduler import SchedulerService
@@ -18,7 +23,22 @@ from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
 
 # --- App Initialization ---
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", secrets.token_hex(32))
+_flask_secret = os.environ.get("FLASK_SECRET_KEY", "")
+if not _flask_secret or _flask_secret == "CHANGE_ME_TO_RANDOM_SECRET":
+    _flask_secret = secrets.token_hex(32)
+    logging.getLogger(__name__).warning(
+        "FLASK_SECRET_KEY not set or still default. "
+        "Using a random key (sessions will not survive restarts). "
+        "Set FLASK_SECRET_KEY to a stable random value in production."
+    )
+app.secret_key = _flask_secret
+
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=["200 per hour", "50 per minute"],
+    storage_uri="memory://",
+)
 
 config_manager = ConfigManager()
 scheduler_service = SchedulerService(config_manager)
@@ -26,11 +46,26 @@ scheduler_service = SchedulerService(config_manager)
 
 # --- CSRF Protection ---
 
+CSRF_TOKEN_MAX_AGE_SECONDS = 3600  # 1 hour
+
 @app.before_request
 def csrf_protect():
-    """Validate CSRF token on state-changing requests."""
+    """Validate CSRF token on state-changing requests.
+
+    Tokens expire after CSRF_TOKEN_MAX_AGE_SECONDS and are rotated.
+    """
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return
+    # Skip CSRF for login/setup endpoints (they have their own protection)
+    if request.endpoint in ("api_login", "api_setup"):
+        token = (
+            request.headers.get("X-CSRF-Token")
+            or request.form.get("csrf_token")
+        )
+        if not token or token != session.get("csrf_token"):
+            return jsonify({"error": "CSRF token invalid"}), 403
+        return
+
     token = (
         request.headers.get("X-CSRF-Token")
         or request.form.get("csrf_token")
@@ -38,13 +73,150 @@ def csrf_protect():
     if not token or token != session.get("csrf_token"):
         return jsonify({"error": "CSRF token invalid"}), 403
 
+    # Check token age and rotate if expired
+    token_time_str = session.get("csrf_token_time")
+    if token_time_str:
+        try:
+            token_time = datetime.fromisoformat(token_time_str)
+            age = (datetime.now() - token_time).total_seconds()
+            if age > CSRF_TOKEN_MAX_AGE_SECONDS:
+                # Token is stale - rotate it after this request
+                session["csrf_token"] = secrets.token_hex(32)
+                session["csrf_token_time"] = datetime.now().isoformat()
+        except (ValueError, TypeError):
+            pass
+
 
 @app.context_processor
 def inject_csrf_token():
     """Inject csrf_token into all Jinja2 templates."""
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_hex(32)
+        session["csrf_token_time"] = datetime.now().isoformat()
     return {"csrf_token": session["csrf_token"]}
+
+
+# --- Authentication ---
+
+def _hash_password(password: str, salt: str) -> str:
+    """Hash a password with the given salt using SHA-256."""
+    return hashlib.sha256((salt + password).encode()).hexdigest()
+
+
+def login_required(f):
+    """Decorator that requires an authenticated session."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth = config_manager.get_auth()
+        if not auth.get("password_hash"):
+            # No password set yet - allow access to setup
+            if request.endpoint not in ("setup_page", "api_setup", "static"):
+                return redirect(url_for("setup_page"))
+        elif not session.get("authenticated"):
+            if request.endpoint not in ("login_page", "api_login", "static"):
+                return redirect(url_for("login_page"))
+        return f(*args, **kwargs)
+    return decorated
+
+
+@app.before_request
+def require_auth():
+    """Check authentication on every request (except static files)."""
+    if request.endpoint == "static":
+        return
+    auth = config_manager.get_auth()
+    if not auth.get("password_hash"):
+        if request.endpoint not in ("setup_page", "api_setup"):
+            return redirect(url_for("setup_page"))
+    elif not session.get("authenticated"):
+        if request.endpoint not in ("login_page", "api_login"):
+            return redirect(url_for("login_page"))
+
+
+@app.route("/login")
+def login_page():
+    """Login page."""
+    if session.get("authenticated"):
+        return redirect(url_for("dashboard"))
+    return render_template("login.html")
+
+
+@app.route("/api/login", methods=["POST"])
+@limiter.limit("10 per minute")
+def api_login():
+    """Authenticate user with password."""
+    data = request.get_json() or {}
+    password = data.get("password", "")
+    auth = config_manager.get_auth()
+
+    if not auth.get("password_hash"):
+        return jsonify({"error": "No password configured"}), 400
+
+    hashed = _hash_password(password, auth["salt"])
+    if not secrets.compare_digest(hashed, auth["password_hash"]):
+        return jsonify({"error": "Invalid password"}), 401
+
+    session["authenticated"] = True
+    return jsonify({"success": True})
+
+
+@app.route("/setup")
+def setup_page():
+    """First-run password setup page."""
+    auth = config_manager.get_auth()
+    if auth.get("password_hash"):
+        return redirect(url_for("login_page"))
+    return render_template("setup.html")
+
+
+@app.route("/api/setup", methods=["POST"])
+def api_setup():
+    """Set the initial dashboard password."""
+    auth = config_manager.get_auth()
+    if auth.get("password_hash"):
+        return jsonify({"error": "Password already configured"}), 400
+
+    data = request.get_json() or {}
+    password = data.get("password", "").strip()
+    if len(password) < 8:
+        return jsonify({"error": "Password must be at least 8 characters"}), 400
+
+    salt = secrets.token_hex(16)
+    password_hash = _hash_password(password, salt)
+    config_manager.set_auth(salt=salt, password_hash=password_hash)
+    session["authenticated"] = True
+    return jsonify({"success": True})
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    """Clear the session."""
+    session.clear()
+    return redirect(url_for("login_page"))
+
+
+# --- Security Headers ---
+
+@app.after_request
+def set_security_headers(response):
+    """Add standard security headers to every response."""
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "font-src 'self' https://cdn.jsdelivr.net; "
+        "img-src 'self' data:; "
+        "frame-ancestors 'none'"
+    )
+    if request.is_secure:
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 # --- Helpers ---
@@ -227,14 +399,16 @@ def api_test_account(account_id):
             },
         })
     except ZoomAuthError as e:
+        logging.getLogger(__name__).error("Auth test failed for account %s: %s", account_id, e)
         return jsonify({
             "success": False,
-            "error": f"Authentication failed: {e}",
+            "error": "Authentication failed. Check your credentials.",
         })
     except ZoomAPIError as e:
+        logging.getLogger(__name__).error("API test failed for account %s: %s", account_id, e)
         return jsonify({
             "success": False,
-            "error": f"API error: {e}",
+            "error": "API connection error. Please try again.",
         })
     finally:
         client.close()
@@ -255,15 +429,20 @@ def api_update_settings():
     if not data:
         return jsonify({"error": "Request body required"}), 400
 
-    # Validate run_time format
+    # Validate run_time format strictly with datetime parsing
     run_time = data.get("run_time", "")
     if run_time:
+        import re as _re
+        if not _re.match(r'^\d{1,2}:\d{2}$', run_time):
+            return jsonify(
+                {"error": "Run time must be in HH:MM format (00:00-23:59)"}
+            ), 400
         try:
-            parts = run_time.split(":")
-            h, m = int(parts[0]), int(parts[1])
-            if not (0 <= h <= 23 and 0 <= m <= 59):
-                raise ValueError()
-        except (ValueError, IndexError):
+            parsed = datetime.strptime(run_time, "%H:%M")
+            # Normalise to HH:MM
+            run_time = parsed.strftime("%H:%M")
+            data["run_time"] = run_time
+        except ValueError:
             return jsonify(
                 {"error": "Run time must be in HH:MM format (00:00-23:59)"}
             ), 400
@@ -293,7 +472,13 @@ def api_test_paths():
         path = data.get(key, "").strip()
         if not path:
             continue
-        p = Path(path)
+        p = Path(path).resolve()
+        # Block obviously dangerous paths
+        dangerous = [Path("/"), Path("C:\\"), Path("C:\\Windows"),
+                     Path("C:\\Windows\\System32"), Path("/etc"), Path("/usr")]
+        if p in [d.resolve() for d in dangerous]:
+            errors.append(f"{key}: path not allowed")
+            continue
         try:
             p.mkdir(parents=True, exist_ok=True)
             # Test write
@@ -301,7 +486,7 @@ def api_test_paths():
             test_file.write_text("test")
             test_file.unlink()
         except OSError as e:
-            errors.append(f"{key}: {e}")
+            errors.append(f"{key}: path is not writable")
 
     if errors:
         return jsonify({"success": False, "error": "; ".join(errors)})
@@ -310,15 +495,24 @@ def api_test_paths():
 
 @app.route("/api/browse-folder", methods=["POST"])
 def api_browse_folder():
-    """Open a native folder picker dialog and return the selected path."""
+    """Open a native folder picker dialog and return the selected path.
+
+    The initial_dir is validated to be a real directory. The dialog itself
+    is the native OS picker, so the user can navigate freely, but we
+    log the selection for audit purposes.
+    """
     import threading
 
     data = request.get_json() or {}
     initial_dir = data.get("initial_dir", "").strip() or None
 
-    # Validate initial_dir exists, fall back to None
-    if initial_dir and not Path(initial_dir).is_dir():
-        initial_dir = None
+    # Validate initial_dir exists and resolve to real path
+    if initial_dir:
+        resolved = Path(initial_dir).resolve()
+        if not resolved.is_dir():
+            initial_dir = None
+        else:
+            initial_dir = str(resolved)
 
     result = {"path": None}
 
@@ -342,7 +536,9 @@ def api_browse_folder():
     t.join(timeout=120)
 
     if result["path"]:
-        return jsonify({"path": result["path"]})
+        # Resolve to prevent path traversal in the returned value
+        resolved_path = str(Path(result["path"]).resolve())
+        return jsonify({"path": resolved_path})
     return jsonify({"path": None})
 
 
@@ -351,6 +547,11 @@ def api_browse_folder():
 @app.route("/api/logs/<log_date>", methods=["GET"])
 def api_get_log(log_date):
     """Return log file content for a given date (YYYYMMDD)."""
+    import re as _re
+    # Validate log_date is strictly YYYYMMDD to prevent path traversal
+    if not _re.match(r'^\d{8}$', log_date):
+        return jsonify({"error": "Invalid date format"}), 400
+
     settings = config_manager.get_settings()
     log_path = settings.get("log_path", "")
     if not log_path:
@@ -374,6 +575,10 @@ def api_get_log(log_date):
 @app.route("/api/logs/<log_date>/download", methods=["GET"])
 def api_download_log(log_date):
     """Download a log file."""
+    import re as _re
+    if not _re.match(r'^\d{8}$', log_date):
+        abort(400)
+
     settings = config_manager.get_settings()
     log_path = settings.get("log_path", "")
     if not log_path:
@@ -393,6 +598,7 @@ def api_download_log(log_date):
 # --- Manual Run ---
 
 @app.route("/api/manual-run", methods=["POST"])
+@limiter.limit("5 per minute")
 def api_manual_run():
     """Trigger a manual download job."""
     data = request.get_json() or {}
@@ -414,8 +620,8 @@ def api_manual_run():
         scheduler_service.run_now(target_date=target_date,
                                   account_ids=account_ids,
                                   download_all=download_all)
-    except RuntimeError as e:
-        return jsonify({"error": str(e)}), 409
+    except RuntimeError:
+        return jsonify({"error": "A download job is already running"}), 409
 
     return jsonify({"message": "Download job started"}), 202
 
@@ -435,7 +641,8 @@ def api_start_scheduler():
         scheduler_service.start()
         return jsonify({"message": "Scheduler started"})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logging.getLogger(__name__).error("Failed to start scheduler: %s", e)
+        return jsonify({"error": "Failed to start scheduler"}), 500
 
 
 @app.route("/api/scheduler/stop", methods=["POST"])
@@ -445,7 +652,8 @@ def api_stop_scheduler():
         scheduler_service.stop()
         return jsonify({"message": "Scheduler stopped"})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logging.getLogger(__name__).error("Failed to stop scheduler: %s", e)
+        return jsonify({"error": "Failed to stop scheduler"}), 500
 
 
 # ===================== ENTRY POINT =====================

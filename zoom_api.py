@@ -238,7 +238,13 @@ class ZoomClient:
 
         Writes to a temp file first, then renames for atomicity.
         Returns final file path.
+        Raises ValueError if the download URL is not HTTPS.
         """
+        if not download_url.startswith("https://"):
+            raise ValueError(
+                f"Refusing to download over insecure URL: "
+                f"{download_url[:60]}..."
+            )
         dest = dest_path
         dir_path = os.path.dirname(dest)
         fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")

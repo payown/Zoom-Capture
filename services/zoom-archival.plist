@@ -21,8 +21,12 @@
     <string>/var/log/zoom-capture/stderr.log</string>
     <key>EnvironmentVariables</key>
     <dict>
+        <!-- Generate with: python -c "import secrets; print(secrets.token_hex(32))" -->
         <key>FLASK_SECRET_KEY</key>
-        <string>CHANGE_ME_TO_RANDOM_SECRET</string>
+        <string>GENERATE_AND_PASTE_A_64_CHAR_HEX_SECRET</string>
+        <!-- Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" -->
+        <key>ZOOM_CAPTURE_ENCRYPTION_KEY</key>
+        <string>GENERATE_AND_PASTE_A_FERNET_KEY</string>
     </dict>
 </dict>
 </plist>
