@@ -8,6 +8,10 @@ from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from flask import (
     Flask, render_template, request, jsonify, session,
     send_file, abort, redirect, url_for,

@@ -1,6 +1,7 @@
 # Credentials / config
 config.json
 config.json.lock
+.env
 
 # Email directory
 emails/
