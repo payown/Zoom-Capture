@@ -145,7 +145,7 @@ class SchedulerService:
         """Trigger an immediate run in a background thread.
 
         If download_all is True, downloads all recordings currently in
-        each account (iterates month-by-month up to 6 months back).
+        each account (iterates month-by-month until no more are found).
 
         Raises RuntimeError if a job is already running.
         """
@@ -165,9 +165,9 @@ class SchedulerService:
                                download_all: bool = False) -> None:
         """Core download logic that processes all enabled accounts.
 
-        If download_all is True, queries month-by-month (up to 6 months back)
-        to retrieve all recordings in the account, organizing each by its
-        actual recording date.
+        If download_all is True, queries month-by-month to retrieve all
+        recordings in the account, organizing each by its actual recording
+        date. Stops after 2 consecutive empty months.
         """
         result = DownloadResult()
         result.start_time = datetime.now()
@@ -180,7 +180,6 @@ class SchedulerService:
         session_downloaded_ids: set[str] = set()
 
         try:
-            config = self._config.load()
             settings = self._config.get_settings()
             base_path = settings.get("base_archive_path", "")
             log_path = settings.get("log_path", "")
@@ -205,8 +204,8 @@ class SchedulerService:
 
             file_mgr = FileManager(base_path)
 
-            # Get accounts to process
-            accounts = config.get("accounts", [])
+            # Get accounts to process (use get_accounts() to decrypt secrets)
+            accounts = self._config.get_accounts()
             if account_ids:
                 accounts = [a for a in accounts if a["id"] in account_ids]
             else:
@@ -239,6 +238,7 @@ class SchedulerService:
 
                     # Collect audio files across all date ranges
                     all_audio_files = []
+                    consecutive_empty = 0
                     for from_date, to_date in date_ranges:
                         with self._status_lock:
                             if download_all:
@@ -257,11 +257,22 @@ class SchedulerService:
                         all_audio_files.extend(audio_files)
 
                         if download_all and not audio_files:
+                            consecutive_empty += 1
                             logger.info(
-                                "No recordings for %s in %s - %s, "
-                                "continuing lookback",
+                                "No recordings for %s in %s - %s "
+                                "(%d consecutive empty months)",
                                 acct_name, from_date, to_date,
+                                consecutive_empty,
                             )
+                            if consecutive_empty >= 2:
+                                logger.info(
+                                    "Stopping lookback for %s after %d "
+                                    "consecutive empty months",
+                                    acct_name, consecutive_empty,
+                                )
+                                break
+                        elif download_all:
+                            consecutive_empty = 0
 
                     if not all_audio_files:
                         logger.info("No recordings found for %s",
@@ -419,19 +430,22 @@ class SchedulerService:
             )
 
     @staticmethod
-    def _build_all_recordings_date_ranges(
-        months_back: int = 6,
-    ) -> list[tuple[date, date]]:
+    def _build_all_recordings_date_ranges() -> list[tuple[date, date]]:
         """Build a list of (from_date, to_date) tuples going back month-by-month.
 
         The Zoom API limits date ranges to 1 month per request.
-        Returns ranges from most recent to oldest so we can stop early
-        when no recordings are found.
+        Returns ranges from most recent to oldest, covering all available
+        recordings without an arbitrary time limit.  The caller uses
+        early-stop logic (consecutive empty months) to avoid unnecessary
+        API calls once we've gone past the oldest recording.
+
+        A safety cap of 120 months (10 years) prevents runaway iteration.
         """
+        MAX_MONTHS = 120
         ranges = []
         today = date.today()
 
-        for i in range(months_back):
+        for i in range(MAX_MONTHS):
             # End of range: today for first iteration, then last day of prev month
             if i == 0:
                 to_date = today
