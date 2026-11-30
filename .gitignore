@@ -28,6 +28,7 @@ Thumbs.db
 
 # Local service data, keys, archive media and test environments
 .zoom-capture-secrets/
+backup-manifest.json
 *.db-wal
 *.db-shm
 *.db-journal
