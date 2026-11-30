@@ -21,6 +21,7 @@ The same Python tests are repeated across environments. These totals must not be
 python -m pip install -r requirements-dev-wheels.txt
 python -m pip check
 python -B -m unittest discover -s tests -v
+python -B tools/check_regression_controls.py
 python -B -m unittest discover -s tests -p test_archive_integrity.py
 python -B -m unittest discover -s tests -p test_discovery_round2.py
 python -B -m unittest discover -s tests -p test_state_recovery.py
@@ -43,3 +44,5 @@ The first complete newer-native integration run executed 132 tests during develo
 ## Hosted checks
 
 The committed GitHub workflow defines six Windows, Linux and macOS/Python 3.12–3.13 combinations and a separate Linux browser job. A matching wheel digest was independently identified for 198 of 198 declared package/target combinations. Hosted run results require the actual remote revision. Target-native service, proxy, storage, real inventory and human AT remain separate acceptance work.
+
+The regression sensitivity check runs three existing positive fixtures with deliberately weakened, in-memory mocks for scoped identity, multi-track validation and historical-gap admission. It requires the exact expected assertion failure from each fixture and rejects unrelated errors or skipped tests. All three behaved as expected on Windows. CI also runs this check on Ubuntu/3.13. [Executable controls](../../tools/check_regression_controls.py)
