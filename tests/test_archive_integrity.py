@@ -10,7 +10,7 @@ import unittest
 from contextlib import closing
 from datetime import date
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -201,19 +201,40 @@ class IntegrityTests(unittest.TestCase):
             self.assertFalse(decoded_audio_present(bad))
 
     def test_decoder_checks_the_second_audio_track(self):
+        self.check_damaged_track(330, 550, 0.2, 1)
+
+    def test_decoder_rejects_the_secondary_packet_that_ffmpeg_6_logs_only(self):
+        self.check_damaged_track(440, 880, 0.5, 2)
+
+    def check_damaged_track(self, first_tone, second_tone, duration, packet_index):
         multi = self.work / "two-tracks.m4a"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=0.2",
-                        "-f", "lavfi", "-i", "sine=frequency=550:duration=0.2", "-map", "0:a", "-map", "1:a",
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={first_tone}:duration={duration}",
+                        "-f", "lavfi", "-i", f"sine=frequency={second_tone}:duration={duration}", "-map", "0:a", "-map", "1:a",
                         "-c:a", "aac", str(multi)], check=True)
         self.assertTrue(FileManager(self.root).validate_m4a(multi))
         result = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:1", "-show_packets",
                                           "-show_entries", "packet=pos,size", "-of", "json", str(multi)])
-        packet = json.loads(result)["packets"][1]
+        packet = json.loads(result)["packets"][packet_index]
         with multi.open("rb+") as stream:
             stream.seek(int(packet["pos"]))
             stream.write(b"\xff" * int(packet["size"]))
         with self.assertRaises(FileValidationError):
-            FileManager(self.root).validate_m4a(multi)
+            capture(self.store, self.root, "damaged", multi.stat().st_size, lambda stage: shutil.copyfile(multi, stage))
+        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        retained, = self.store.list_recovery(self.root)
+        self.assertEqual(checksum(self.root / retained["path"]), checksum(multi))
+
+    def test_error_output_larger_than_a_pipe_rejects_an_otherwise_successful_decode(self):
+        native_run = subprocess.run
+        def report_error(command, **options):
+            child = ("import sys\nfor _ in range(128):\n"
+                     " sys.stderr.buffer.write(b'private-diagnostic' * 4096)\n"
+                     "print('0,a,SHA256=' + 'a'*64)")
+            options["timeout"] = 15
+            return native_run([sys.executable, "-I", "-c", child], **options)
+        with patch("file_manager.subprocess.run", side_effect=report_error), self.assertRaises(FileValidationError) as error:
+            FileManager(self.root).validate_m4a(self.audio)
+        self.assertNotIn("private-diagnostic", str(error.exception))
 
     def test_dedicated_physical_root_binding_and_paired_copy(self):
         self.assertEqual(self.store.summary(self.root)["total_files"], 0)

@@ -23,3 +23,15 @@ Use the interpreter and PATH of the intended service identity. Run `python servi
 **Platform and packages.** Install into a new venv with `python -m pip install -r requirements-wheels.txt` or `requirements-dev-wheels.txt` for tests. These locks include only public release wheels with SHA-256 for 31 deployment and two extra test packages. CI installs from the same locks. To review an update, edit the exact package pins, run `python tools/check_dependencies.py --write-wheel-lock`, review the diff against PyPI, do a fresh install and rerun qualification. npm uses `npm ci --ignore-scripts` and `npm audit`. Advisory coverage excludes arbitrary code defects and native OS packages. The checked Windows build passed a clean 33-package installation and pip dependency check. On Linux or macOS, use the intended distributor’s package/update and security records, run the same commands under the supervisor identity, and record filesystem and FFmpeg behavior. CI images do not qualify the deployed OS or supervisor. [pip secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/)
 
 The independent package review found a matching published wheel and committed digest for every pin on the six CI targets (198 of 198 pin/target combinations). macOS qualification targets Apple Silicon. On Intel macOS the current cryptography 50.0.2 release lacks a compatible wheel, so the locked installation fails closed. An independently built, vendor-supported and qualified environment would be needed there. [PyCA release files](https://pypi.org/project/cryptography/50.0.2/#files) · [GitHub runner architectures](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+## Measured hosted environments
+
+The workflow captures the loaded libraries under each actual runner interpreter. All six of these cells selected the DELETE journal and reported PyCA OpenSSL 4.0.3. Release qualification still requires the deployed service account's binaries, patch sources and storage behavior. [Hosted native inventories](https://github.com/payown/Zoom-Capture/actions/runs/46511934621)
+
+| Host | CPython | SQLite | Python OpenSSL | Expat | FFmpeg |
+|---|---|---|---|---|---|
+| Ubuntu 24.04 x64, Linux 7.0.0-1020-azure, glibc 2.39 | 3.12.16 / 3.13.18 | 3.45.1 | 3.0.13 | 2.9.0 | 6.1.1-3ubuntu5 |
+| Windows Server 2025 x64, build 26100 | 3.12.10 | 3.49.1 | 3.0.16 | 2.7.1 | 9.1 essentials |
+| Windows Server 2025 x64, build 26100 | 3.13.17 | 3.50.4 | 3.5.9 | 2.8.5 | 9.1 essentials |
+| macOS 26.7.2 ARM64 | 3.12.10 | 3.49.1 | 3.0.16 | 2.7.1 | 9.0.2 |
+| macOS 26.7.2 ARM64 | 3.13.17 | 3.50.4 | 3.5.9 | 2.8.5 | 9.0.2 |

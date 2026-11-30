@@ -1,6 +1,6 @@
 # Round two finding tracker
 
-At baseline 23 original findings were locally verified, 16 were unresolved and nine required external acceptance. The inventory below retains all 48 original IDs, IO-01, the 23 independent findings and the 18 additional cases found during this round. Several cases share an underlying defect. See the [machine-readable record](FINDINGS.json) for the original problem, acceptance criterion, evidence, remediation, specific regressions and limitations for each ID.
+At baseline 23 original findings were locally verified, 16 were unresolved and nine required external acceptance. The inventory below retains all 48 original IDs, IO-01, the 23 independent findings and the 19 additional cases found during this round. Several cases share an underlying defect. See the [machine-readable record](FINDINGS.json) for the original problem, acceptance criterion, evidence, remediation, specific regressions and limitations for each ID.
 
 ## Original findings
 
@@ -107,5 +107,6 @@ At baseline 23 original findings were locally verified, 16 were unresolved and n
 | R2-16 | PRES-01 | A final writer-close error could strand an otherwise complete owned attempt. | Keep a known-size, fully written owned candidate eligible for offline revalidation. |
 | R2-17 | PRES-01, PRES-04 | A same-file link in a replaced staging directory could masquerade as the service’s publication link during cleanup. | Require the recorded stage-directory identity and file inode before link cleanup or ownership credit. |
 | R2-18 | AX-01, UI-01 | A queued native dialog close event discarded the next Edit response after focus returned to the account list. | Clear secrets, invalidate pending responses and restore focus synchronously on dismissal before accepting the next account action. |
+| R2-19 | PRES-02, ARC-05, DEP-01 | FFmpeg 6.1.1 logged a damaged second AAC track at error level yet returned success and a nonempty PCM digest. | Require a clean error-level diagnostic stream in production and in the independent per-track comparator, with bounded consumption and private byte preservation. |
 
-Each challenge has a permanent synthetic regression in the machine-readable ledger. The first audit's unsupported shared-root topology also gained a dedicated archive-binding control and a positive paired-restore test. It was previously demonstrated, so it is excluded from the 18 additional cases. Intel macOS packaging and TLS version observations are release qualifications. [Independent verification](INDEPENDENT-VERIFICATION.md) · [Release blockers](RELEASE-BLOCKERS.md)
+Each challenge has a permanent synthetic regression in the machine-readable ledger. The first audit's unsupported shared-root topology also gained a dedicated archive-binding control and a positive paired-restore test. It was previously demonstrated, so it is excluded from the 19 additional cases. Intel macOS packaging and TLS version observations are release qualifications. [Independent verification](INDEPENDENT-VERIFICATION.md) · [Release blockers](RELEASE-BLOCKERS.md)

@@ -5,12 +5,13 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-from tools.compare_staging_manifest import audio_decodes, compare
+from tools.compare_staging_manifest import audio_decodes, clean_media_report, compare
 
 
 class StagingManifestTests(unittest.TestCase):
@@ -94,3 +95,28 @@ class StagingManifestTests(unittest.TestCase):
                 stream.seek(int(packet["pos"]))
                 stream.write(bytes([255]) * int(packet["size"]))
             self.assertFalse(audio_decodes(media))
+
+    def test_short_silent_and_sparse_audio_with_real_edit_lists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, source, filters in (
+                ("short", "sine=duration=0.004", []),
+                ("silence", "anullsrc=r=48000:cl=mono:d=0.5", []),
+                ("gapped", "sine=duration=1", ["-af", "aselect='lt(t,0.2)+gt(t,0.7)'"]),
+            ):
+                with self.subTest(name=name):
+                    path = Path(folder) / (name + ".m4a")
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                                    source, *filters, "-use_editlist", "1", "-c:a", "aac", str(path)], check=True)
+                    self.assertTrue(audio_decodes(path))
+                    if name == "gapped":
+                        metadata = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a",
+                            "-show_packets", "-show_entries", "packet=duration_time", "-of", "json", str(path)])
+                        self.assertGreater(max(float(p["duration_time"]) for p in json.loads(metadata)["packets"]), 0.4)
+
+    def test_decoder_reports_require_clean_stderr_and_bounded_stdout(self):
+        python = [sys.executable, "-I", "-B", "-c"]
+        self.assertEqual(clean_media_report(python + ["print('ok',end='')"], 2), b"ok")
+        for script in ("import sys; print('ok',end=''); sys.stderr.write('decoder reported an error')",
+                       "import sys; sys.stdout.buffer.write(b'x' * 1000000)",
+                       "import sys; sys.stderr.buffer.write(b'x' * 1000000)"):
+            self.assertEqual(clean_media_report(python + [script], 2), b"")

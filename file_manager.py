@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -85,6 +86,30 @@ def decoded_audio_present(report):
     return bool(seen and seen == expected)
 
 
+def _has_decoder_diagnostics(stream):
+    reported = False
+    while stream.read(65536):
+        reported = True
+    return reported
+
+
+def _decode_all_tracks(path):
+    # Older decoders can emit error-level diagnostics and still exit successfully.
+    # Drain those bytes concurrently and discard them without retaining paths or media.
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as diagnostics, ThreadPoolExecutor(max_workers=1) as pool:
+        with os.fdopen(write_fd, "wb") as error_sink:
+            errors = pool.submit(_has_decoder_diagnostics, diagnostics)
+            result = subprocess.run(
+                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+                 "-protocol_whitelist", "file", "-enable_drefs", "0", "-f", "mov", "-i", str(path),
+                 "-map", "0:a", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le",
+                 "-nostats", "-f", "streamhash", "-hash", "sha256", "pipe:1"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=error_sink,
+                timeout=21600, check=False)
+        return result.returncode == 0 and not errors.result() and decoded_audio_present(result.stdout)
+
+
 def sync_directory(directory):
     # Windows lacks directory fsync. Recovery verifies the bytes after restart.
     if os.name == "posix":
@@ -161,18 +186,12 @@ class FileManager:
         if not media:
             raise FileValidationError("Audio media data is missing")
         try:
-            result = subprocess.run(
-                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
-                 "-protocol_whitelist", "file", "-enable_drefs", "0", "-f", "mov", "-i", str(path),
-                 "-map", "0:a", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le",
-                 "-nostats", "-f", "streamhash", "-hash", "sha256", "pipe:1"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=21600, check=False)
+            verified = _decode_all_tracks(path)
         except FileNotFoundError:
             raise ArchivePathError("Install FFmpeg to validate staged recordings") from None
         except subprocess.TimeoutExpired:
             raise FileValidationError("Audio decoding timed out") from None
-        if result.returncode or not decoded_audio_present(result.stdout):
+        if not verified:
             raise FileValidationError("Audio track is missing, damaged, or has no decodable samples")
         return True
 

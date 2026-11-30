@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -19,18 +20,39 @@ def token(key, identity):
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
+def clean_media_report(command, limit):
+    """Read a bounded machine report. Any error-level diagnostic invalidates it."""
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as child:
+        def read(stream, allowed):
+            data = stream.read(allowed + 1)
+            if len(data) > allowed:
+                child.kill()
+            return data
+
+        # A decoder may report damaged packets on stderr yet exit successfully.
+        # Consume both pipes while the child runs and retain at most one diagnostic byte.
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            output = readers.submit(read, child.stdout, limit)
+            errors = readers.submit(read, child.stderr, 0)
+            try:
+                status = child.wait(timeout=21600)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        report = output.result()
+        return report if status == 0 and not errors.result() and len(report) <= limit else b""
+
+
 def audio_decodes(path):
     # This gate independently enumerates tracks and hashes each decoded PCM stream.
     # It does not depend on the application's parser for either streamhash version.
-    source = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i", str(path)]
-    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                   timeout=21600, check=False)
-    result = subprocess.run(["ffprobe", "-v", "error", *source, "-select_streams", "a",
-                             "-show_entries", "stream=index", "-of", "json"], **options)
-    if result.returncode != 0:
-        return False
+    source = ["-protocol_whitelist", "file", "-err_detect", "crccheck+bitstream+buffer+explode",
+              "-f", "mov", "-enable_drefs", "0", "-i", str(path)]
+    streams = clean_media_report(["ffprobe", "-v", "error", *source, "-select_streams", "a",
+                                  "-show_entries", "stream=index", "-of", "json"], 1024 * 1024)
     try:
-        tracks = [stream["index"] for stream in json.loads(result.stdout)["streams"]]
+        tracks = [stream["index"] for stream in json.loads(streams)["streams"]]
     except (TypeError, KeyError, ValueError):
         return False
     if not tracks or any(type(index) is not int or index < 0 for index in tracks):
@@ -39,12 +61,11 @@ def audio_decodes(path):
         return False
     empty = hashlib.sha256(b"").hexdigest().encode("ascii")
     for index in tracks:
-        decoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
-                                  "-map", f"0:{index}", "-c:a", "pcm_s16le", "-f", "hash",
-                                  "-hash", "sha256", "pipe:1"], **options)
-        digest = decoded.stdout.strip()
-        if (decoded.returncode or not re.fullmatch(rb"SHA256=[0-9a-fA-F]{64}", digest)
-                or digest.lower().endswith(empty)):
+        digest = clean_media_report(["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+                                     "-max_error_rate", "0", *source, "-map", f"0:{index}",
+                                     "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256",
+                                     "pipe:1"], 128).strip()
+        if not re.fullmatch(rb"SHA256=[0-9a-fA-F]{64}", digest) or digest.lower().endswith(empty):
             return False
     return True
 

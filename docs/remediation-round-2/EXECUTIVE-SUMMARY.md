@@ -7,7 +7,7 @@
 | 48 original confirmed findings | 38 | 10 | 0 |
 | IO-01, tracked separately | 1 | 0 | 0 |
 | 23 post-remediation findings | 23 | 0 as sole disposition | 0 |
-| 18 additional challenge cases in this round | 18 | 0 as sole disposition | 0 |
+| 19 additional challenge cases in this round | 19 | 0 as sole disposition | 0 |
 
 Fifteen of the 16 previously unresolved original findings now meet their local correction criteria. The remaining original, DEP-01, has hash-locked clean installations and a fixed SQLite test runtime, but needs a target decision on both TLS libraries. The nine previously external findings retain their acceptance requirements. Linked inventory IDs and challenge cases overlap. Real tenant, storage, supervisor and human acceptance remain open even for related local fixes. [Status by ID](FINDINGS-STATUS.md) · [Machine-readable evidence](FINDINGS.json) · [Scoring](READINESS-SCORECARD.md)
 

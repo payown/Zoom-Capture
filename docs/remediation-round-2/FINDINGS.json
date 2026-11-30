@@ -1735,6 +1735,16 @@
       "status": "resolved_locally",
       "confirmation": "reproduced on hosted Chromium and deterministically forced on the pre-fix local application",
       "remaining_limitations": "Native screen-reader acceptance remains external."
+    },
+    {
+      "id": "R2-19",
+      "related": ["PRES-02", "ARC-05", "DEP-01"],
+      "failure": "FFmpeg 6.1.1 logged a damaged second AAC track at error level yet returned success and a nonempty PCM digest.",
+      "regressions": "tests/test_archive_integrity.py, tests/test_staging_manifest.py",
+      "remediation": "Require a clean error-level diagnostic stream in production and in the independent per-track comparator, with bounded consumption and private byte preservation.",
+      "status": "resolved_locally",
+      "confirmation": "reproduced on Ubuntu 24.04 and on the same FFmpeg version on Windows",
+      "remaining_limitations": "Undetectable same-length replacements still require an independent source digest."
     }
   ],
   "scorecard": [
