@@ -1,7 +1,6 @@
 """Synthetic archive invariants. All paths and decoded samples are disposable."""
 import errno
 import hashlib
-import os
 import sqlite3
 import subprocess
 import tempfile

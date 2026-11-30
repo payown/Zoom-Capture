@@ -1,7 +1,6 @@
 """Independent crash, filesystem and SQLite tests for recovery and operator inventory."""
 import multiprocessing
 import os
-import sqlite3
 import subprocess
 import tempfile
 import unittest
