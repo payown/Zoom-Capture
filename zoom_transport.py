@@ -160,7 +160,9 @@ class ZoomTransport:
                         if scope and code in (400, 403)
                         else ""
                     )
-                    raise ZoomAPIError(f"Zoom API request failed (HTTP {code}).{permission}")
+                    error = ZoomAPIError(f"Zoom API request failed (HTTP {code}).{permission}")
+                    error.status_code = code
+                    raise error
             finally:
                 response.close()
         raise ZoomAPIError("Zoom API retry budget exhausted.")

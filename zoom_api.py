@@ -33,10 +33,11 @@ def identifier(value):
     return value.strip()
 
 
-def occurrence(value):
+def occurrence(value, *, attendance=False):
     value = identifier(value)
     encoded = quote(value, safe="")
-    return quote(encoded, safe="") if value.startswith("/") or "//" in value else encoded
+    double_encode = "/" in value if attendance else value.startswith("/") or "//" in value
+    return quote(encoded, safe="") if double_encode else encoded
 
 
 class ZoomClient(ZoomTransport):
@@ -162,7 +163,7 @@ class ZoomClient(ZoomTransport):
     def get_meeting_participants(self, meeting_id):
         participants = list(
             self._items(
-                "/past_meetings/" + occurrence(meeting_id) + "/participants",
+                "/past_meetings/" + occurrence(meeting_id, attendance=True) + "/participants",
                 "participants",
                 ATTENDANCE_SCOPE,
             )

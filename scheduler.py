@@ -199,6 +199,7 @@ class AccountRun:
         self.root = settings["base_archive_path"]
         self.today = now_utc().date()
         self.seen = set()
+        self.listed_hosts = {}
         self.reported_missing = set()
         self.attendance = set()
         self.remote = ZoomClient(
@@ -333,9 +334,17 @@ class AccountRun:
             ):
                 identity = (self.account_id, canonical, mid, fid)
                 if identity not in self.seen and identity not in self.reported_missing:
-                    self.increment(
-                        "awaiting_availability" if status == "waiting" else "retry_required"
+                    counter = {"waiting": "awaiting_availability", "action": "action_required"}.get(
+                        status, "retry_required"
                     )
+                    self.increment(counter)
+                    if status == "action":
+                        self.problem(
+                            "ACTION_REQUIRED",
+                            "Check Zoom permissions or retention, then retry.",
+                            meeting=mid,
+                            file=fid,
+                        )
                     self.reported_missing.add(identity)
         host = self.host
         has_output = host["recordings_downloaded"] or host["recordings_skipped"]
@@ -361,22 +370,52 @@ class AccountRun:
         else:
             host["state"] = "success" if has_output else "no_recordings"
 
-    def meeting(self, selector, meeting, only=None):
+    def recording_host(self, selector, meeting, expected=None):
+        email_selector = "@" in selector
+        canonical = identifier(meeting.get("host_id") or (None if email_selector else selector))
+        if expected is not None and canonical != expected:
+            raise ZoomAPIError("Recording host differs from the retained file identity.")
+        if not email_selector:
+            if canonical != selector:
+                raise ZoomAPIError("Zoom returned a recording outside the selected host.")
+            return canonical
+        email = meeting.get("host_email")
+        observed = self.listed_hosts.get(selector)
+        if email and (not isinstance(email, str) or email.casefold() != selector.casefold()):
+            raise ZoomAPIError(
+                "Recording host email changed. Confirm the intended host by Zoom user ID."
+            )
+        if expected is not None and not email and observed != canonical:
+            raise ZoomAPIError(
+                "Cannot confirm the retained host email. Configure its immutable Zoom user ID."
+            )
+        if observed and observed != canonical:
+            raise ZoomAPIError(
+                "Zoom returned inconsistent host IDs for one email. Check host selection."
+            )
+        return canonical
+
+    def meeting(self, selector, meeting, only=None, expected_host=None):
         if not isinstance(meeting, dict) or not isinstance(meeting.get("recording_files"), list):
             self.problem("MEETING_SCHEMA", "Meeting omitted its recording-file list.")
             self.increment("action_required")
             return False
         try:
             mid = identifier(meeting.get("uuid"))
-            canonical = identifier(meeting.get("host_id") or selector)
+            canonical = self.recording_host(selector, meeting, expected_host)
             meeting_day = utc_day(meeting.get("start_time"))
-        except (ValueError, ZoomAPIError):
+        except (ValueError, ZoomAPIError) as exc:
             self.problem(
-                "MEETING_SCHEMA", "Meeting has no stable occurrence, host, or UTC timestamp."
+                "MEETING_SCHEMA",
+                str(exc)
+                if isinstance(exc, ZoomAPIError)
+                else "Meeting omitted a valid UTC timestamp.",
             )
             self.increment("action_required")
             return False
-        self.store.remember_host(self.account_id, selector, canonical)
+        if expected_host is None:
+            self.listed_hosts[selector] = canonical
+            self.store.remember_host(self.account_id, selector, canonical)
         valid = True
         metadata = []
         for item in meeting["recording_files"]:
@@ -448,10 +487,12 @@ class AccountRun:
                 if getattr(exc, "status_code", None) not in (401, 403, 404, 410):
                     raise
                 refreshed = self.remote.meeting_recordings(mid)
+                self.recording_host(self.host["host"], refreshed, host)
                 for candidate in refreshed["recording_files"]:
                     if (
                         isinstance(candidate, dict)
                         and candidate.get("id") == fid
+                        and candidate.get("status") == "completed"
                         and candidate.get("download_url")
                     ):
                         return self.remote.download_recording(
@@ -485,10 +526,16 @@ class AccountRun:
             raise
         except Exception as exc:
             message = safe_reason(exc)
+            action = getattr(exc, "status_code", None) in (401, 403, 404, 410)
             self.store.outcome(
-                identity, self.job_id, "retry", message, now_utc().timestamp() + 60, True
+                identity,
+                self.job_id,
+                "action" if action else "retry",
+                message,
+                now_utc().timestamp() + (86400 if action else 60),
+                True,
             )
-            self.increment("retry_required")
+            self.increment("action_required" if action else "retry_required")
             self.problem(
                 "VALIDATION_FAILURE"
                 if isinstance(exc, FileValidationError)
@@ -517,17 +564,28 @@ class AccountRun:
                 if identity not in self.seen:
                     by_meeting.setdefault(mid, set()).add(fid)
             for mid, files in by_meeting.items():
+                action = False
                 try:
                     meeting = self.remote.meeting_recordings(mid)
-                    self.meeting(selector, meeting, files)
+                    self.meeting(selector, meeting, files, expected_host=canonical)
                 except ZoomRateLimitError:
                     raise
                 except Exception as exc:
+                    action = getattr(exc, "status_code", None) in (401, 403, 404, 410)
                     self.problem("RETRY_DISCOVERY", safe_reason(exc), meeting=mid)
                 for fid in files:
-                    if (self.account_id, canonical, mid, fid) not in self.seen:
-                        self.increment("retry_required")
-                        self.reported_missing.add((self.account_id, canonical, mid, fid))
+                    identity = (self.account_id, canonical, mid, fid)
+                    if identity not in self.seen:
+                        self.increment("action_required" if action else "retry_required")
+                        if action:
+                            self.store.outcome(
+                                identity,
+                                self.job_id,
+                                "action",
+                                "Check Zoom permissions or retention.",
+                                now_utc().timestamp() + 86400,
+                            )
+                        self.reported_missing.add(identity)
                         self.problem(
                             "UNAVAILABLE",
                             "Previously discovered recording could not be verified.",

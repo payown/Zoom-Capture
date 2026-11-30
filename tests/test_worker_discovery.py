@@ -53,8 +53,8 @@ class ApiDiscoveryTests(unittest.TestCase):
             ZoomAPIError("Synthetic"),
         )
         with self.assertRaises(ZoomAPIError):
-            self.client.get_meeting_participants("/uuid//demo=")
-        self.assertIn("%252Fuuid%252F%252Fdemo%253D", self.request.call_args.args[1])
+            self.client.get_meeting_participants("uuid/demo=")
+        self.assertIn("uuid%252Fdemo%253D", self.request.call_args.args[1])
 
     def test_repeated_cursor_and_inconsistent_total(self):
         for pages in (
@@ -373,3 +373,49 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(repeat["success"], repeat)
         self.assertTrue(seen.is_set())
         self.assertEqual(other_client.get_meeting_participants.call_count, 1)
+
+    def test_explicit_host_mismatch_fails_closed_and_email_rename_reuses_canonical_object(self):
+        self.account["host_ids"] = ["alpha"]
+        rec = self.record("one")
+        rec["host_id"] = "foreign"
+        self.client.iter_recordings.side_effect = lambda *args: iter([rec])
+        mismatch = self.runjob(target_date=self.now.date())
+        self.assertFalse(mismatch["success"])
+        self.client.download_recording.assert_not_called()
+        for address in ("old@example.invalid", "new@example.invalid"):
+            self.account["host_ids"] = [address]
+            rec.update(host_id="alpha", host_email=address)
+            result = self.runjob(target_date=self.now.date())
+            self.assertTrue(result["success"])
+        self.assertEqual(result["recordings_skipped"], 1)
+        self.assertEqual(self.client.download_recording.call_count, 1)
+
+    def test_retained_retry_does_not_archive_file_from_reassigned_email(self):
+        self.account["host_ids"] = ["host@example.invalid"]
+        item = self.record("one", status="processing")
+        item.update(host_id="former-id", host_email="host@example.invalid")
+        self.client.iter_recordings.side_effect = lambda *args: iter([item])
+        self.assertEqual(self.runjob(target_date=self.now.date())["awaiting_availability"], 1)
+        self.now += timedelta(hours=2)
+        self.client.iter_recordings.side_effect = lambda *args: iter([])
+        moved = self.record("one")
+        moved.update(host_id="former-id", host_email="someone-else@example.invalid")
+        self.client.meeting_recordings.return_value = moved
+        result = self.runjob()
+        self.assertFalse(result["success"])
+        self.client.download_recording.assert_not_called()
+
+    def test_persistent_permission_denial_requires_admin_action(self):
+        self.account["host_ids"] = ["alpha"]
+        item = self.record("denied")
+        self.client.iter_recordings.side_effect = lambda *args: iter([item])
+        error = ZoomAPIError("Cloud recording access denied.")
+        error.status_code = 403
+        self.client.download_recording.side_effect = error
+        self.client.meeting_recordings.return_value = item
+        result = self.runjob(target_date=self.now.date())
+        self.assertEqual(result["action_required"], 1)
+        self.client.iter_recordings.side_effect = lambda *args: iter([])
+        again = self.runjob()
+        self.assertEqual(again["action_required"], 1)
+        self.assertFalse(again["success"])

@@ -74,7 +74,7 @@ class DiscoveryState:
             return {
                 r[0]
                 for r in db.execute(
-                    "SELECT canonical FROM discovery_alias WHERE account=? AND selector=?",
+                    "SELECT canonical FROM discovery_alias WHERE account=? AND selector=? ORDER BY rowid DESC LIMIT 1",
                     (account, selector),
                 )
             } | {selector}
@@ -82,7 +82,7 @@ class DiscoveryState:
     def remember_host(self, account, selector, canonical):
         with self.ledger.connection() as db:
             db.execute(
-                "INSERT OR IGNORE INTO discovery_alias VALUES(?,?,?)",
+                "INSERT OR REPLACE INTO discovery_alias VALUES(?,?,?)",
                 (account, selector, canonical),
             )
 
@@ -131,7 +131,7 @@ class DiscoveryState:
                     """SELECT DISTINCT f.account,f.host
                 FROM provider_files f LEFT JOIN zoom_cooldown z ON f.account=z.account
                 LEFT JOIN retry_dispatch d ON f.account=d.account
-                WHERE f.status<>'verified' AND f.retry_at<=? AND COALESCE(z.until_ts,0)<=?
+                WHERE f.status NOT IN ('verified','action') AND f.retry_at<=? AND COALESCE(z.until_ts,0)<=?
                 AND COALESCE(d.not_before,0)<=?""",
                     (instant, instant, instant),
                 )
