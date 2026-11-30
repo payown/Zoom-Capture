@@ -396,13 +396,23 @@ def archive_page():
     root = config_manager.get_settings().get("base_archive_path")
     page = max(1, min(request.args.get("page", 1, type=int), 10000000))
     legacy_page = max(1, min(request.args.get("legacy_page", 1, type=int), 10000000))
+    recovery_page = max(1, min(request.args.get("recovery_page", 1, type=int), 10000000))
+    segment_day = request.args.get("segment_day") or None
+    filter_error = None
+    if segment_day:
+        try:
+            if date.fromisoformat(segment_day).isoformat() != segment_day:
+                raise ValueError()
+        except ValueError:
+            filter_error = "Enter a recording date in YYYY-MM-DD format."
     store = scheduler_service.archive if root else None
-    rows = store.list_objects(root, limit=51, offset=(page - 1) * 50) if store else []
+    rows = store.list_objects(root, limit=51, offset=(page - 1) * 50, segment_day=segment_day) if store and not filter_error else []
     legacy = (
         store.list_legacy(root, limit=51, offset=(legacy_page - 1) * 50)
         if store
         else []
     )
+    recovery = store.list_recovery(root, limit=51, offset=(recovery_page - 1) * 50) if store else []
     return render_template(
         "archive.html",
         rows=rows[:50],
@@ -412,6 +422,11 @@ def archive_page():
         legacy_page=legacy_page,
         archive_stats=store.summary(root) if store else None,
         page=page,
+        segment_day=segment_day or "",
+        filter_error=filter_error,
+        recovery=recovery[:50],
+        recovery_has_more=len(recovery) > 50,
+        recovery_page=recovery_page,
         configured=bool(root),
     )
 

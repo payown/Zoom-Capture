@@ -3,12 +3,24 @@
 {% block content %}<h1>Archive</h1>
 {% if configured %}
 <section class="panel"><h2>Tracked recordings</h2><p>Verification reflects the most recent filesystem check. Paths are relative to the configured archive directory.</p>
+<form method="get"><label for="segmentDay">Recording segment date (UTC)</label>
+<input type="date" id="segmentDay" name="segment_day" value="{{ segment_day }}"
+       aria-describedby="segmentHelp{% if filter_error %} segmentError{% endif %}">
+<p id="segmentHelp">When Zoom omits the segment start, the archive uses the meeting date.</p>
+{% if filter_error %}<p id="segmentError" role="alert">{{ filter_error }}</p>{% endif %}
+<button type="submit">Filter recordings</button>{% if segment_day %} <a href="{{ url_for('web.archive_page') }}">Clear date filter</a>{% endif %}</form>
 {% if rows %}<div class="table-wrap" tabindex="0" role="region" aria-label="Tracked recordings"><table><caption>Tracked recordings · page {{ page }}</caption><thead><tr>
-{% for col in ['UTC date','Meeting and file','State','Archive path','Size','Last verified'] %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead><tbody>
-{% for row in rows %}<tr><td>{{ row.recorded_date }}</td><td>{{ row.topic }}<br>Host {{ row.host_id }}<br>File {{ row.file_id }}</td><td>{{ row.status }}{% if row.error %}<br>{{ row.error }}{% endif %}{% if row.legacy_note %}<br>{{ row.legacy_note }}{% endif %}</td><td>{{ row.destination or "Pending" }}</td><td>{{ row.size if row.size is not none else "Unknown" }} bytes</td><td>{% if row.last_verified %}{% set verified = row.last_verified|utc_epoch %}<time datetime="{{ verified.isoformat() }}">{{ verified.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>{% else %}Pending{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No tracked recordings on this page.</p>{% endif %}
-<div class="actions">{% if page>1 %}<a href="?page={{page-1}}&amp;legacy_page={{legacy_page or 1}}">Previous tracked recordings</a>{% endif %}{% if has_more %}<a href="?page={{page+1}}&amp;legacy_page={{legacy_page or 1}}">Next tracked recordings</a>{% endif %}</div></section>
+{% for col in ['Archive date (UTC)','Meeting and file','Start times (UTC)','State','Archive path or reservation','Size','Last verified'] %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.recorded_date }}</td><td>{{ row.topic }}<br>Account {{ row.account_id }}<br>Host {{ row.host_id }}<br>Meeting occurrence {{ row.meeting_id }}<br>File {{ row.file_id }}</td>
+<td>Meeting {{ row.meeting_start or "unknown" }}<br>Segment {{ row.segment_start or "unknown" }}</td>
+<td>{{ row.status }}{% if row.error %}<br>{{ row.error }}{% endif %}{% if row.legacy_note %}<br>{{ row.legacy_note }}{% endif %}</td><td>{{ row.destination or "Pending" }}</td><td>Local {% if row.size is not none %}{{ row.size }} bytes{% else %}unknown{% endif %}<br>Zoom {% if row.expected_size %}{{ row.expected_size }} bytes{% else %}unknown{% endif %}</td><td>{% if row.last_verified %}{% set verified = row.last_verified|utc_epoch %}<time datetime="{{ verified.isoformat() }}">{{ verified.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>{% else %}Pending{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No tracked recordings on this page.</p>{% endif %}
+<div class="actions">{% if page>1 %}<a href="{{ url_for('web.archive_page',page=page-1,segment_day=segment_day,legacy_page=legacy_page,recovery_page=recovery_page) }}">Previous tracked recordings</a>{% endif %}{% if has_more %}<a href="{{ url_for('web.archive_page',page=page+1,segment_day=segment_day,legacy_page=legacy_page,recovery_page=recovery_page) }}">Next tracked recordings</a>{% endif %}</div></section>
+<section class="panel"><h2>Private recovery candidates</h2>
+<p>These files are outside verified totals. Keep their bytes and ledger together while resolving the listed issue.</p>
+{% if recovery %}<ul>{% for item in recovery %}<li>{{ item.path }} · {{ item.reason }}</li>{% endfor %}</ul>{% else %}<p>No private candidates listed on this page.</p>{% endif %}
+<div class="actions">{% if recovery_page>1 %}<a href="{{ url_for('web.archive_page',recovery_page=recovery_page-1,segment_day=segment_day,page=page,legacy_page=legacy_page) }}">Previous recovery candidates</a>{% endif %}{% if recovery_has_more %}<a href="{{ url_for('web.archive_page',recovery_page=recovery_page+1,segment_day=segment_day,page=page,legacy_page=legacy_page) }}">Next recovery candidates</a>{% endif %}</div></section>
 <section class="panel"><h2>Unidentified files</h2><p>These files have no verified recording identity. Zoom Capture preserves them in place.</p>
 {% if legacy %}<ul>{% for item in legacy %}<li>{{ item.path }} · {{ item.size }} bytes</li>{% endfor %}</ul>{% else %}<p>No unidentified files on this page.</p>{% endif %}
-<div class="actions">{% if legacy_page and legacy_page>1 %}<a href="?page={{page}}&amp;legacy_page={{legacy_page-1}}">Previous unidentified files</a>{% endif %}{% if legacy_has_more %}<a href="?page={{page}}&amp;legacy_page={{legacy_page+1}}">Next unidentified files</a>{% endif %}</div></section>
+<div class="actions">{% if legacy_page and legacy_page>1 %}<a href="{{ url_for('web.archive_page',legacy_page=legacy_page-1,segment_day=segment_day,page=page,recovery_page=recovery_page) }}">Previous unidentified files</a>{% endif %}{% if legacy_has_more %}<a href="{{ url_for('web.archive_page',legacy_page=legacy_page+1,segment_day=segment_day,page=page,recovery_page=recovery_page) }}">Next unidentified files</a>{% endif %}</div></section>
 {% else %}<p>Choose the archive directory in <a href="/settings">Settings</a> to browse its inventory.</p>{% endif %}
 {% endblock %}

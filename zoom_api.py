@@ -286,13 +286,30 @@ class ZoomClient(ZoomTransport):
                         error = ZoomAPIError(f"Recording transfer returned HTTP {status}")
                         error.status_code = status
                         raise error
+                    if response.headers.get("Content-Range"):
+                        raise ZoomAPIError("Recording transfer returned partial content.")
+                    declared = None
+                    length = response.headers.get("Content-Length")
+                    if length is not None and response.headers.get("Content-Encoding", "identity").lower() == "identity":
+                        if not isinstance(length, str) or not re.fullmatch(r"[0-9]{1,20}", length):
+                            raise ZoomAPIError("Recording response contained an invalid byte count.")
+                        declared = int(length)
+                        if expected_size is not None and declared != expected_size:
+                            raise ZoomAPIError("Recording response length conflicts with the Zoom file size.")
+                    ceiling = expected_size if expected_size is not None else declared
+                    received = 0
                     # The file object owns the descriptor from creation until context exit.
                     with open(
                         stage, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
                     ) as output:
                         for chunk in response.iter_content(chunk_size=64 * 1024):
                             if chunk:
+                                received += len(chunk)
+                                if ceiling is not None and received > ceiling:
+                                    raise ZoomAPIError("Recording response exceeds its expected byte count.")
                                 output.write(chunk)
+                        if ceiling is not None and received != ceiling:
+                            raise ZoomAPIError("Recording response ended before its expected byte count.")
                     return str(stage)
             except requests.RequestException:
                 raise ZoomAPIError(

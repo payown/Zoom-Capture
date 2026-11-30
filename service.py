@@ -53,6 +53,7 @@ def main(argv=None):
             "setup-code",
             "check-config",
             "scan-archive",
+            "recover-archive",
             "backup-state",
             "seal-backup",
             "verify-backup",
@@ -159,7 +160,7 @@ def main(argv=None):
                         f"Review preserved legacy database row {row}: missing recording or account identity"
                     )
         return
-    if args.command == "scan-archive":
+    if args.command in ("scan-archive", "recover-archive"):
         from archive_store import ArchiveStore
         from runtime_check import configure_journal
         import sqlite3
@@ -172,7 +173,13 @@ def main(argv=None):
         with closing(sqlite3.connect(directory / "zoom_capture.db")) as db:
             configure_journal(db)
         store = ArchiveStore(directory / "zoom_capture.db")
-        print(f"Indexed {store.scan(path)} archive files.")
+        if args.command == "recover-archive":
+            summary = store.recover_archive(path)
+            print(
+                f"Verified files {summary['total_files']}. Private candidates {summary['candidate_count']}. Pending {summary['pending_count']}."
+            )
+        else:
+            print(f"Indexed {store.scan(path)} archive files.")
         return
 
     from app import create_app

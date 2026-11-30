@@ -41,16 +41,48 @@ def checked_path(root, relative):
     if rel.is_absolute() or rel.anchor or ".." in rel.parts:
         raise ArchivePathError("Invalid archive path in state")
     path = root
+    root_device = root.stat().st_dev
     for part in rel.parts:
         path = path / part
-        if is_alias(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ArchivePathError("A link or junction blocks this archive path")
+        if info.st_dev != root_device:
+            raise ArchivePathError("Archive path crosses a storage boundary")
     return path
 
 
 def checksum(path):
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def decoded_audio_present(report):
+    """Read FFmpeg streamhash v1 or v2 and require samples from every mapped track."""
+    lines = report.splitlines()
+    empty = hashlib.sha256(b"").hexdigest().encode("ascii")
+    if b"#version: 2" in lines:
+        if b"#format: stream checksums" not in lines or b"#hash: SHA256" not in lines:
+            return False
+        expected = {match[1] for line in lines
+                    if (match := re.fullmatch(rb"#media_type ([0-9]+): audio", line))}
+        records = [line for line in lines if not line.startswith(b"#")]
+        pattern = rb"([0-9]+),\s*([1-9][0-9]*),\s*([0-9a-f]{64})"
+    else:
+        records = lines
+        expected = {str(index).encode("ascii") for index in range(len(records))}
+        pattern = rb"([0-9]+),a,SHA256=([0-9a-f]{64})"
+    seen = set()
+    for line in records:
+        match = re.fullmatch(pattern, line)
+        if not match or line.endswith(empty) or match[1] in seen:
+            return False
+        seen.add(match[1])
+    return bool(seen and seen == expected)
 
 
 def sync_directory(directory):
@@ -102,7 +134,7 @@ class FileManager:
             recording_date, meeting_topic)
 
     def validate_m4a(self, file_path: Path) -> bool:
-        """Check complete outer boxes, then decode the audio track through EOF."""
+        """Check outer boxes and require nonempty decoded PCM from every audio track."""
         path = Path(file_path)
         size = path.stat().st_size
         media = False
@@ -132,16 +164,15 @@ class FileManager:
             result = subprocess.run(
                 ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
                  "-protocol_whitelist", "file", "-enable_drefs", "0", "-f", "mov", "-i", str(path),
-                 "-map", "0:a:0", "-vn", "-sn", "-dn", "-progress", "pipe:1",
-                 "-nostats", "-f", "null", "-"],
+                 "-map", "0:a", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le",
+                 "-nostats", "-f", "streamhash", "-hash", "sha256", "pipe:1"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=21600, check=False)
         except FileNotFoundError:
             raise ArchivePathError("Install FFmpeg to validate staged recordings") from None
         except subprocess.TimeoutExpired:
             raise FileValidationError("Audio decoding timed out") from None
-        if result.returncode or not any(int(t) > 0 for t in re.findall(
-                rb"(?m)^out_time_us=(-?\d+)", result.stdout)):
+        if result.returncode or not decoded_audio_present(result.stdout):
             raise FileValidationError("Audio track is missing, damaged, or has no decodable samples")
         return True
 

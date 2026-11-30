@@ -58,6 +58,24 @@ class TransferTests(unittest.TestCase):
                 self.client.download_recording(self.url, path)
             self.assertEqual(path.read_bytes(), b"preserve")
 
+    def test_conflicting_length_and_oversized_chunks_are_stopped_before_write(self):
+        self.get.return_value = response(headers={"Content-Length":"999"})
+        with self.assertRaises(ZoomAPIError):
+            self.client.download_recording(self.url, self.stage, 4)
+        self.assertFalse(self.stage.exists())
+        body = response()
+        body.iter_content.return_value = [b"12", b"3456", b"7"]
+        self.get.return_value = body
+        with self.assertRaises(ZoomAPIError):
+            self.client.download_recording(self.url, self.stage, 4)
+        self.assertEqual(self.stage.read_bytes(), b"12")
+
+    def test_clean_early_eof_is_unverified(self):
+        self.get.return_value = response(headers={"Content-Length":"8"})
+        with self.assertRaises(ZoomAPIError):
+            self.client.download_recording(self.url, self.stage)
+        self.assertEqual(self.stage.read_bytes(), b"1234")
+
     def test_auth_refresh_once_and_rate_limit_preserved(self):
         self.get.side_effect = [response(401), response(429, {"Retry-After":"125"})]
         with self.assertRaises(ZoomRateLimitError) as caught:

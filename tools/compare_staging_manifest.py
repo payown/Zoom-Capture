@@ -20,16 +20,37 @@ def token(key, identity):
 
 
 def audio_decodes(path):
-    # Hash decoded PCM without keeping the audio or decoder diagnostics.
-    result = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
-         "-f", "mov", "-enable_drefs", "0", "-i", str(path), "-map", "0:a:0",
-         "-c:a", "pcm_s16le", "-f", "hash", "-hash", "sha256", "pipe:1"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=21600, check=False)
-    match = re.fullmatch(rb"SHA256=([0-9a-fA-F]{64})", result.stdout.strip())
-    return (result.returncode == 0 and match is not None and
-            match[1].decode("ascii").lower() != hashlib.sha256(b"").hexdigest())
+    # This gate independently enumerates tracks and hashes each decoded PCM stream.
+    # It does not depend on the application's parser for either streamhash version.
+    source = ["-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i", str(path)]
+    options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                   timeout=21600, check=False)
+    result = subprocess.run(["ffprobe", "-v", "error", *source, "-select_streams", "a",
+                             "-show_entries", "stream=index", "-of", "json"], **options)
+    if result.returncode != 0:
+        return False
+    try:
+        tracks = [stream["index"] for stream in json.loads(result.stdout)["streams"]]
+    except (TypeError, KeyError, ValueError):
+        return False
+    if not tracks or any(type(index) is not int or index < 0 for index in tracks):
+        return False
+    if len(set(tracks)) != len(tracks):
+        return False
+    empty = hashlib.sha256(b"").hexdigest().encode("ascii")
+    for index in tracks:
+        decoded = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
+                                  "-map", f"0:{index}", "-c:a", "pcm_s16le", "-f", "hash",
+                                  "-hash", "sha256", "pipe:1"], **options)
+        digest = decoded.stdout.strip()
+        if (decoded.returncode or not re.fullmatch(rb"SHA256=[0-9a-fA-F]{64}", digest)
+                or digest.lower().endswith(empty)):
+            return False
+    return True
+
+
+def linked(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def checked_record(root, relative):
@@ -40,8 +61,8 @@ def checked_record(root, relative):
     for part in path.parts:
         candidate = candidate / part
         info = candidate.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError("Linked receipt destination")
+        if linked(info) or info.st_dev != root.stat().st_dev:
+            raise ValueError("Linked receipt destination or different storage device")
     if not candidate.is_file() or not candidate.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
         raise ValueError("Missing regular archive file")
     return candidate
@@ -67,7 +88,12 @@ def compare(inventory, db_path, root, job_id, key):
             raise ValueError("Invalid reference checksum")
         source[identity] = item
 
-    root = Path(root).absolute()
+    root = Path(root)
+    if not root.is_absolute() or ".." in root.parts or not root.is_dir():
+        raise ValueError("Use the configured absolute archive directory")
+    if any(linked(part.lstat()) for part in (root, *root.parents)):
+        raise ValueError("Linked archive root")
+    root_name = os.path.normcase(str(root))
     path = Path(db_path).resolve(strict=True)
     if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("Use a consistent standalone SQLite backup")
@@ -76,11 +102,15 @@ def compare(inventory, db_path, root, job_id, key):
         job = conn.execute("SELECT state,success FROM worker_runs WHERE job_id=?", (job_id,)).fetchone()
         if not job or job["state"] == "running":
             raise ValueError("Select a completed staging run")
+        bound = conn.execute("SELECT device,inode FROM archive_roots WHERE root=?", (root_name,)).fetchone()
+        info = root.stat()
+        if not bound or not info.st_ino or tuple(bound) != (str(info.st_dev), str(info.st_ino)):
+            raise ValueError("Archive storage identity differs from the selected database")
         rows = conn.execute("""
             SELECT r.account,r.host,r.meeting,r.file,r.outcome,a.destination,a.size,a.sha256,a.status
             FROM run_files r LEFT JOIN archive_objects a ON a.root=? AND a.account_id=r.account
             AND a.host_id=r.host AND a.meeting_id=r.meeting AND a.file_id=r.file WHERE r.job_id=?
-        """, (os.path.normcase(str(root)), job_id)).fetchall()
+        """, (root_name, job_id)).fetchall()
     observed = {}
     for row in rows:
         alias = local_to_alias.get(row["account"])
@@ -110,9 +140,13 @@ def compare(inventory, db_path, root, job_id, key):
         if row["outcome"] != "verified" or row["status"] != "verified":
             issue(identity, "expected file is unverified")
             continue
+        if item.get("size") is None and not item.get("sha256"):
+            issue(identity, "independent completeness evidence unavailable")
         try:
             local = checked_record(root, row["destination"])
             info = local.stat()
+            if info.st_nlink != 1:
+                issue(identity, "physical file has additional links")
             owner = (info.st_dev, info.st_ino) if info.st_ino else local.resolve()
             if owner in files_seen:
                 issue(identity, "two identities share a physical file")

@@ -1,0 +1,283 @@
+"""Ordinary file ownership, provider evidence and real interrupted SQLite transitions."""
+import os
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from archive_store import ArchiveStore
+from file_manager import ArchivePathError, FileManager, FileValidationError, checksum, decoded_audio_present
+
+
+def capture(store, root, file_id, expected, write):
+    return store.capture("account", "host", "meeting", file_id, root, "Team",
+                         date(2026, 1, 2), "Synthetic", expected, write)
+
+
+def crash(work, boundary):
+    audio = work / "reference.m4a"
+    store = ArchiveStore(work / "ledger.db")
+    def stop(phase):
+        if phase == boundary:
+            os._exit(41)
+    store._boundary = stop
+    capture(store, work / "archive", "candidate", audio.stat().st_size,
+            lambda path: path.write_bytes(audio.read_bytes()))
+
+
+class IntegrityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        samples = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.audio = samples / "reference.m4a"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        "sine=duration=2", "-c:a", "aac", "-movflags",
+                        "+empty_moov+default_base_moof+frag_keyframe", "-frag_duration",
+                        "250000", str(cls.audio)], check=True)
+        cls.data = cls.audio.read_bytes()
+        cursor = 0
+        starts = []
+        while cursor < len(cls.data):
+            if cls.data[cursor+4:cursor+8] == b"moof":
+                starts.append(cursor)
+            cursor += int.from_bytes(cls.data[cursor:cursor+4], "big")
+        cls.short = cls.data[:starts[1]]
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.work / "archive"
+        self.root.mkdir()
+        self.db = self.work / "ledger.db"
+        self.store = ArchiveStore(self.db)
+        self.offline = Mock(side_effect=AssertionError("Remote is unavailable"))
+
+    def reconcile(self, root=None):
+        self.store = ArchiveStore(self.db)
+        self.store.reconcile(root or self.root, "account", "host")
+
+    def test_size_evidence_and_playable_prefix(self):
+        for key, media in (("prefix", self.short), ("full", self.data)):
+            with self.assertRaises(FileValidationError):
+                capture(self.store, self.root, key, None, lambda p: p.write_bytes(media))
+            self.reconcile()
+            with self.assertRaises(FileValidationError):
+                capture(self.store, self.root, key, None, self.offline)
+            self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        self.assertEqual(len(list(self.root.rglob("*.part"))), 2)
+        mode, path = capture(self.store, self.root, "full", len(self.data), self.offline)
+        self.assertEqual(mode, "verified")
+        self.assertEqual(path.read_bytes(), self.data)
+        _, full = capture(self.store, self.root, "prefix", len(self.data), lambda p: p.write_bytes(self.data))
+        self.assertEqual(full.read_bytes(), self.data)
+        _, short = capture(self.store, self.root, "short-on-purpose", len(self.short),
+                           lambda p: p.write_bytes(self.short))
+        self.assertEqual(short.read_bytes(), self.short)
+        self.offline.assert_not_called()
+
+    def test_repeated_process_death_and_failed_db_write(self):
+        previous, old = capture(self.store, self.root, "old", len(self.short),
+                                lambda p: p.write_bytes(self.short))
+        self.assertEqual(previous, "downloaded")
+        old_hash = checksum(old)
+        (self.work / "reference.m4a").write_bytes(self.data)
+        for phase in ("transfer_complete", "synced", "decoded", "hashed", "before_validation_commit",
+                      "before_validation_commit", "validated", "published", "verified", "verified",
+                      "before_cleanup", "stage_released", "stage_released", "cleanup_committed"):
+            result = subprocess.run([sys.executable, "-I", "-B", __file__, "crash",
+                                     str(self.work), phase], timeout=30)
+            self.assertEqual(result.returncode, 41, phase)
+            self.assertEqual(checksum(old), old_hash)
+        self.store = ArchiveStore(self.db)
+        self.assertEqual(self.store.recover_archive(self.root)["total_files"], 2)
+        _, new = capture(self.store, self.root, "candidate", len(self.data), self.offline)
+        self.assertEqual(new.read_bytes(), self.data)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("""CREATE TRIGGER stop_validation BEFORE UPDATE ON archive_objects
+                WHEN new.status='validated' BEGIN SELECT RAISE(ABORT,'fixture interrupted'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            capture(self.store, self.root, "db-interruption", len(self.data), lambda p: p.write_bytes(self.data))
+        self.assertEqual(next(self.root.rglob("*.part")).read_bytes(), self.data)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DROP TRIGGER stop_validation")
+        self.reconcile()
+        self.assertEqual(capture(self.store, self.root, "db-interruption", len(self.data), self.offline)[0],
+                         "verified")
+        self.assertEqual(checksum(old), old_hash)
+
+    def test_late_restored_file_and_validated_stage_reconcile_without_source(self):
+        _, prior = capture(self.store, self.root, "old", len(self.short), lambda p: p.write_bytes(self.short))
+        (self.work / "reference.m4a").write_bytes(self.data)
+        result = subprocess.run([sys.executable, "-I", "-B", __file__, "crash", str(self.work),
+                                 "validated"], timeout=30)
+        self.assertEqual(result.returncode, 41)
+        target = self.work / "restored"
+        target.mkdir()
+        self.reconcile(target)
+        shutil.copytree(self.root, target, dirs_exist_ok=True)
+        self.store.scan(target)
+        self.reconcile(target)
+        self.reconcile(target)
+        states = {r["file_id"]: r["status"] for r in self.store.list_objects(target)}
+        self.assertEqual(states, {"old": "verified", "candidate": "verified"})
+        self.assertEqual(checksum(prior), checksum(target / prior.relative_to(self.root)))
+        self.assertFalse(list(target.rglob("*.part")))
+
+    def test_scan_reports_removed_changed_and_orphaned_files(self):
+        _, a = capture(self.store, self.root, "moved", len(self.data), lambda p: p.write_bytes(self.data))
+        _, b = capture(self.store, self.root, "changed", len(self.data), lambda p: p.write_bytes(self.data))
+        a.rename(self.work / "moved.m4a")
+        b.write_bytes(bytes(len(self.data)))
+        orphan = self.root / (".zc-" + "1" * 20 + "-" + "2" * 32 + ".part")
+        orphan.write_bytes(self.short)
+        self.store.scan(self.root)
+        stats = self.store.summary(self.root)
+        self.assertEqual((stats["physical_count"], stats["total_files"]), (1, 0))
+        self.assertIn(orphan.name, [c["path"] for c in self.store.list_recovery(self.root)])
+        self.assertEqual(orphan.read_bytes(), self.short)
+        self.assertTrue(all(r["error"] for r in self.store.list_objects(self.root)))
+
+    def test_migration_with_old_unknown_size_receipt_preserves_then_revalidates(self):
+        _, path = capture(self.store, self.root, "earlier", len(self.data),
+                          lambda p: p.write_bytes(self.data))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE archive_objects SET expected_size=NULL WHERE file_id='earlier'")
+            db.execute("ALTER TABLE archive_objects DROP COLUMN stage_directory")
+            db.execute("DELETE FROM archive_schema WHERE version=2")
+        self.reconcile()
+        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        self.assertEqual(path.read_bytes(), self.data)
+        with self.assertRaises(FileValidationError):
+            capture(self.store, self.root, "earlier", None, self.offline)
+        self.assertEqual(capture(self.store, self.root, "earlier", len(self.data), self.offline),
+                         ("verified", path))
+
+    def test_conflicting_source_evidence_never_falls_back_to_stale_size(self):
+        _, path = capture(self.store, self.root, "changed", len(self.data), lambda p: p.write_bytes(self.data))
+        self.assertEqual(capture(self.store, self.root, "changed", 0, self.offline), ("verified", path))
+        self.store.invalidate_evidence("account", "host", "meeting", "changed")
+        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        with self.assertRaises(FileValidationError):
+            capture(self.store, self.root, "changed", None, self.offline)
+        self.assertEqual(path.read_bytes(), self.data)
+        self.assertEqual(capture(self.store, self.root, "changed", len(self.data), self.offline),
+                         ("verified", path))
+
+    def test_streamhash_versions_require_samples_from_every_mapped_track(self):
+        import hashlib
+        full = hashlib.sha256(b"decoded samples").hexdigest().encode("ascii")
+        empty = hashlib.sha256(b"").hexdigest().encode("ascii")
+        v1 = b"0,a,SHA256=" + full + b"\n1,a,SHA256=" + full
+        headers = b"#format: stream checksums\n#version: 2\n#hash: SHA256\n#media_type 0: audio\n#media_type 1: audio\n"
+        rows = b"0,        28, " + full + b"\n1,        28, " + full
+        self.assertTrue(decoded_audio_present(v1))
+        self.assertTrue(decoded_audio_present(headers + rows))
+        for bad in (v1[:-64] + empty, headers + rows[:-64] + empty, headers + rows.splitlines()[0],
+                    headers + rows.replace(b"1,        28", b"1,         0"), v1.replace(b"1,a", b"0,a")):
+            self.assertFalse(decoded_audio_present(bad))
+
+    def test_decoder_checks_the_second_audio_track(self):
+        multi = self.work / "two-tracks.m4a"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=0.2",
+                        "-f", "lavfi", "-i", "sine=frequency=550:duration=0.2", "-map", "0:a", "-map", "1:a",
+                        "-c:a", "aac", str(multi)], check=True)
+        self.assertTrue(FileManager(self.root).validate_m4a(multi))
+        result = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:1", "-show_packets",
+                                          "-show_entries", "packet=pos,size", "-of", "json", str(multi)])
+        packet = json.loads(result)["packets"][1]
+        with multi.open("rb+") as stream:
+            stream.seek(int(packet["pos"]))
+            stream.write(b"\xff" * int(packet["size"]))
+        with self.assertRaises(FileValidationError):
+            FileManager(self.root).validate_m4a(multi)
+
+    def test_dedicated_physical_root_binding_and_paired_copy(self):
+        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        self.assertEqual(list(self.root.iterdir()), [])
+        _, original = capture(self.store, self.root, "bound", len(self.data), lambda p: p.write_bytes(self.data))
+        other = ArchiveStore(self.work / "other.db")
+        with self.assertRaisesRegex(ArchivePathError, "different state"):
+            other.recover_archive(self.root)
+        # A copied ledger at another location also cannot target the first live archive.
+        shutil.copyfile(self.db, self.work / "cloned.db")
+        cloned = ArchiveStore(self.work / "cloned.db")
+        with self.assertRaisesRegex(ArchivePathError, "different state"):
+            cloned.scan(self.root)
+        copied = self.work / "copied-archive"
+        shutil.copytree(self.root, copied)
+        self.assertEqual(cloned.recover_archive(copied)["total_files"], 1)
+        self.assertEqual(original.read_bytes(), self.data)
+        marker, = self.root.glob(".zoom-capture-owner-*")
+        marker.write_bytes(b"")
+        with self.assertRaisesRegex(ArchivePathError, "incomplete"):
+            self.store.scan(self.root)
+        self.assertEqual(marker.read_bytes(), b"")
+        self.assertEqual(original.read_bytes(), self.data)
+
+    def test_segment_date_filter_preserves_observed_instants_and_older_rows(self):
+        from discovery_state import DiscoveryState
+        from stats_manager import StatsManager
+        discovery = DiscoveryState(StatsManager(self.db))
+        for key in ("new", "older"):
+            capture(self.store, self.root, key, len(self.data), lambda p: p.write_bytes(self.data))
+        discovery.discovered(("account", "host", "meeting", "new"), date(2026,1,2), date(2026,1,3),
+                             "run", "2026-01-02T23:58:00+00:00", "2026-01-03T00:04:00+00:00")
+        new, = self.store.list_objects(self.root, segment_day="2026-01-03")
+        self.assertEqual((new["file_id"],new["meeting_start"],new["segment_start"]),
+                         ("new","2026-01-02T23:58:00+00:00","2026-01-03T00:04:00+00:00"))
+        old, = self.store.list_objects(self.root, segment_day="2026-01-02")
+        self.assertEqual((old["file_id"],old["segment_start"]), ("older", None))
+
+    def test_hardlinked_restored_names_do_not_become_verified(self):
+        _, a = capture(self.store, self.root, "one", len(self.data), lambda p: p.write_bytes(self.data))
+        _, b = capture(self.store, self.root, "two", len(self.data), lambda p: p.write_bytes(self.data))
+        target = self.work / "deduplicated"
+        first, second = [target / path.relative_to(self.root) for path in (a, b)]
+        first.parent.mkdir(parents=True)
+        shutil.copyfile(a, first)
+        try:
+            os.link(first, second)
+        except PermissionError:
+            self.skipTest("Fixture volume denies hard links")
+        self.store.scan(target)
+        self.reconcile(target)
+        self.assertEqual(self.store.summary(target)["total_files"], 0)
+        self.assertTrue(all("link" in r["error"].lower() for r in self.store.list_objects(target)))
+        self.assertEqual(first.read_bytes(), self.data)
+        self.assertTrue(first.samefile(second))
+
+    def test_case_alias_cannot_verify_a_second_physical_owner(self):
+        _, first = capture(self.store, self.root, "case-one", len(self.data), lambda p: p.write_bytes(self.data))
+        capture(self.store, self.root, "case-two", len(self.data), lambda p: p.write_bytes(self.data))
+        upper = first.with_name(first.name.upper())
+        if not upper.exists():
+            self.skipTest("Fixture volume distinguishes these case variants")
+        # Model receipts originally made on a case-sensitive volume, then restored
+        # to a filesystem on which the two recorded spellings refer to one file.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("""UPDATE archive_verified SET destination=? WHERE object_key=(
+                SELECT object_key FROM archive_objects WHERE file_id='case-two')""",
+                       (str(upper.relative_to(self.root)),))
+        target = self.work / "folded"
+        restored = target / first.relative_to(self.root)
+        restored.parent.mkdir(parents=True)
+        shutil.copyfile(first, restored)
+        self.reconcile(target)
+        self.assertEqual(self.store.summary(target)["total_files"], 1)
+        self.assertTrue(any("physical file" in (r["error"] or "") for r in self.store.list_objects(target)))
+        self.assertEqual(restored.read_bytes(), self.data)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "crash":
+        crash(Path(sys.argv[2]), sys.argv[3])
+    else:
+        unittest.main()

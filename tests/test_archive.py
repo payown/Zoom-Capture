@@ -110,7 +110,8 @@ class ArchiveTests(unittest.TestCase):
         self.store = ArchiveStore(self.db)
         self.store.reconcile(self.root, "tenant", "host")
         self.assertIn(self.day, self.store.retry_dates(self.root, "tenant", "host"))
-        self.assertFalse(list(self.root.rglob("*.part")))
+        candidate, = self.store.list_recovery(self.root)
+        self.assertEqual((self.root / candidate["path"]).read_bytes(), b"{ }")
 
     def test_missing_changed_root_and_verified_move(self):
         original = self.capture()[1]

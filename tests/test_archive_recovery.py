@@ -12,8 +12,8 @@ from archive_store import ArchiveStore
 from file_manager import ArchivePathError, FileValidationError
 
 
-def capture(store, root, writer, fid="crash"):
-    return store.capture("a", "h", "m", fid, root, "Team", date(2024, 1, 1), "Test", None, writer)
+def capture(store, root, writer, size, fid="crash"):
+    return store.capture("a", "h", "m", fid, root, "Team", date(2024, 1, 1), "Test", size, writer)
 
 
 def transfer_child(db, root, tone, mode, gate=None):
@@ -31,7 +31,7 @@ def transfer_child(db, root, tone, mode, gate=None):
     store._boundary = boundary
     if gate:
         gate.wait(15)
-    capture(store, root, emit)
+    capture(store, root, emit, Path(tone).stat().st_size)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -64,10 +64,10 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(child.exitcode, 27)
                 store = ArchiveStore(db)
                 store.reconcile(case, "a", "h")
-                _, recovered = capture(store, case, self.writer)
+                _, recovered = capture(store, case, self.writer, self.audio.stat().st_size)
                 self.assertEqual(recovered.read_bytes(), self.audio.read_bytes())
                 self.assertEqual(list(case.rglob("*.m4a")), [recovered])
-                self.assertEqual(list(case.rglob("*.part")), [])
+                self.assertEqual([p.read_bytes() for p in case.rglob("*.part")], [b"partial"] if boundary == "midstream" else [])
         gate = spawn.Event()
         children = [spawn.Process(target=transfer_child, args=(self.db, self.root, self.audio, "", gate))
                     for _ in range(2)]
@@ -80,41 +80,41 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(Path(str(self.db) + ".calls").read_bytes(), b"x")
 
     def test_replaced_or_missing_storage_root_fails_closed(self):
-        original = capture(self.store, self.root, self.writer)[1]
+        original = capture(self.store, self.root, self.writer, self.audio.stat().st_size)[1]
         moved = self.work / "original"
         self.root.rename(moved)
         with self.assertRaises(ArchivePathError):
-            capture(self.store, self.root, self.writer)
+            capture(self.store, self.root, self.writer, self.audio.stat().st_size)
         self.assertFalse(self.root.exists())
         self.root.mkdir()
         with self.assertRaises(ArchivePathError):
-            capture(self.store, self.root, self.writer)
+            capture(self.store, self.root, self.writer, self.audio.stat().st_size)
         self.assertFalse(list(self.root.iterdir()))
         self.assertEqual((moved / original.relative_to(self.root)).read_bytes(), self.audio.read_bytes())
 
     def test_failed_refresh_keeps_verified_digest_for_late_relocation(self):
-        original = capture(self.store, self.root, self.writer)[1]
+        original = capture(self.store, self.root, self.writer, self.audio.stat().st_size)[1]
         moved = self.work / "held.m4a"
         original.rename(moved)
         with self.assertRaises(OSError):
-            capture(self.store, self.root, Mock(side_effect=OSError("offline")))
+            capture(self.store, self.root, Mock(side_effect=OSError("offline")), self.audio.stat().st_size)
         relocated = original.with_name("relocated.m4a")
         moved.rename(relocated)
         self.store.scan(self.root)
         self.store.reconcile(self.root, "a", "h")
-        self.assertEqual(capture(self.store, self.root, self.writer), ("verified", relocated))
+        self.assertEqual(capture(self.store, self.root, self.writer, self.audio.stat().st_size), ("verified", relocated))
         self.assertEqual(self.writer.call_count, 1)
 
     def test_publication_disk_error_leaves_owned_validated_retry(self):
         target = "archive_store.os.rename" if os.name == "nt" else "archive_store.os.link"
         with patch(target, side_effect=PermissionError("fixture storage busy")), self.assertRaises(PermissionError):
-            capture(self.store, self.root, self.writer)
+            capture(self.store, self.root, self.writer, self.audio.stat().st_size)
         row, = self.store.list_objects(self.root)
         self.assertEqual(row["status"], "validated")
         self.assertEqual(row["error"], "PermissionError")
         self.assertEqual(self.store.summary(self.root)["total_files"], 0)
         self.store.reconcile(self.root, "a", "h")
-        self.assertEqual(capture(self.store, self.root, self.writer)[0], "verified")
+        self.assertEqual(capture(self.store, self.root, self.writer, self.audio.stat().st_size)[0], "verified")
         self.assertEqual(self.writer.call_count, 1)
 
     def test_collision_at_stage_open_does_not_remove_foreign_file(self):
@@ -126,7 +126,7 @@ class RecoveryTests(unittest.TestCase):
                 raise FileExistsError("exclusively opening occupied temporary name")
         conflict = Collision()
         with self.assertRaises(FileExistsError):
-            capture(self.store, self.root, conflict)
+            capture(self.store, self.root, conflict, self.audio.stat().st_size)
         self.assertEqual(conflict.path.read_bytes(), b"unrelated")
         self.store.reconcile(self.root, "a", "h")
         self.assertEqual(conflict.path.read_bytes(), b"unrelated")
@@ -136,7 +136,7 @@ class RecoveryTests(unittest.TestCase):
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
                         "color=size=16x16:d=0.15","-c:v","mpeg4",str(video)],check=True)
         with self.assertRaises(FileValidationError):
-            capture(self.store, self.root, lambda stage: stage.write_bytes(video.read_bytes()))
+            capture(self.store, self.root, lambda stage: stage.write_bytes(video.read_bytes()), video.stat().st_size)
         self.assertFalse(list(self.root.rglob("*.m4a")))
 
     def test_summary_and_browsing_never_walk_physical_archive(self):
@@ -161,7 +161,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.store.summary(self.root)["legacy_count"], 1)
 
     def test_case_only_rename_on_case_insensitive_volume_is_still_owned(self):
-        original = capture(self.store, self.root, self.writer)[1]
+        original = capture(self.store, self.root, self.writer, self.audio.stat().st_size)[1]
         renamed = original.with_name(original.name.upper())
         if not renamed.exists():
             self.skipTest("Fixture volume is case-sensitive")
@@ -173,7 +173,7 @@ class RecoveryTests(unittest.TestCase):
     def test_root_below_linked_parent_refused_even_if_leaf_is_regular(self):
         with patch("file_manager.is_alias", side_effect=lambda p: p == self.work):
             with self.assertRaises(ArchivePathError):
-                capture(self.store, self.root, self.writer)
+                capture(self.store, self.root, self.writer, self.audio.stat().st_size)
         self.writer.assert_not_called()
 
     def test_changed_source_size_survives_restart_relocation_and_retry(self):
