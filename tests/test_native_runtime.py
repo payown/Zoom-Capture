@@ -1,0 +1,32 @@
+"""Vendor branch boundaries for the archive journal and release preflight."""
+
+import unittest
+
+from runtime_check import journal_mode, review_items
+
+
+class NativeRuntimeTests(unittest.TestCase):
+    def test_wal_fix_on_named_backports_and_later_releases(self):
+        for version in [(3, 44, 5), (3, 45, 0), (3, 49, 1), (3, 50, 6), (3, 51, 2)]:
+            with self.subTest(version=version):
+                self.assertEqual(journal_mode(version), "delete")
+        for version in [(3, 44, 6), (3, 50, 7), (3, 51, 3), (3, 54, 1)]:
+            with self.subTest(version=version):
+                self.assertEqual(journal_mode(version), "wal")
+
+    def test_review_flags_the_actual_dynamic_and_embedded_libraries_separately(self):
+        versions = dict(
+            python="3.13.18",
+            python_tls="OpenSSL 3.5.10",
+            cryptography_openssl="OpenSSL 4.0.4",
+            ffmpeg="ffmpeg version 9.1",
+        )
+        self.assertEqual(review_items(versions), [])
+        for name, value in dict(
+            python="3.13.3",
+            python_tls="OpenSSL 3.0.16",
+            cryptography_openssl="OpenSSL 4.0.3",
+            ffmpeg="unavailable",
+        ).items():
+            with self.subTest(name=name):
+                self.assertEqual(review_items(versions | {name: value}), [name])

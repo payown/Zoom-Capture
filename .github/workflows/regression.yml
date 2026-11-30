@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install -r requirements-dev-wheels.txt
       - run: python -m pip check
       - run: python -B -m unittest discover -s tests -v
 
@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install -r requirements-dev-wheels.txt
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
