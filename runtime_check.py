@@ -79,7 +79,7 @@ def review_items(result):
     ]
     review = []
     for name, pattern, branches in checks:
-        matched = re.match(pattern, result[name], re.I)
+        matched = re.match(pattern + r"(?![.\da-z])", result[name], re.I)
         if matched:
             major, minor, patch = (int(part or 0) for part in matched.groups())
             minimum = branches.get((major, minor))

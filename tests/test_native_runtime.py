@@ -22,6 +22,7 @@ class NativeRuntimeTests(unittest.TestCase):
             ffmpeg="ffmpeg version 9.1",
         )
         self.assertEqual(review_items(versions), [])
+        self.assertIn("python", review_items(versions | {"python": "3.13.18rc1"}))
         for name, value in dict(
             python="3.13.3",
             python_tls="OpenSSL 3.0.16",
