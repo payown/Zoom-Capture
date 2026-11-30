@@ -45,8 +45,10 @@ class AccountNameConflict(ConfigError):
 def _check_name(accounts, name, current=None):
     if not isinstance(name, str) or not name.strip():
         raise ConfigError("Enter an account name.")
+
     def normalized(value):
         return unicodedata.normalize("NFC", value.strip()).casefold()
+
     requested = normalized(name)
     if current and requested == normalized(current["custom_name"]):
         return  # Existing duplicate names can be repaired one account at a time.
@@ -249,11 +251,13 @@ class ConfigManager:
             self.save(config)
             return acct
 
-    def update_account(self, id, updates):
+    def update_account(self, id, updates, *, precondition=None):
         with self._lock:
             config = self._read()
             for acct in config["accounts"]:
                 if acct["id"] == id:
+                    if precondition:
+                        precondition(self._decrypt_account(acct))
                     allowed = {
                         "custom_name",
                         "client_id",
@@ -299,9 +303,11 @@ class ConfigManager:
         config = self.load()
         return {k: config[k] for k in SETTINGS}
 
-    def update_settings(self, updates):
+    def update_settings(self, updates, *, precondition=None):
         with self._lock:
             config = self._read()
+            if precondition:
+                precondition({k: config[k] for k in SETTINGS})
             config.update({k: updates[k] for k in updates.keys() & SETTINGS})
             self._write(config)
             return {k: config[k] for k in SETTINGS}
