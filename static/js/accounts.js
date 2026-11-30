@@ -9,10 +9,12 @@ let opener = addButton;
 let editing = null;
 let originalAccount = null;
 let deleting = null;
+let dialogGeneration = 0;
 
 for (const dialog of [accountDialog, deleteDialog]) {
     dialog.querySelector('[data-dismiss]').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
+        dialogGeneration++;
         (opener.isConnected ? opener : addButton).focus();
         if (dialog === accountDialog) accountForm.elements.client_secret.value = '';
     });
@@ -34,6 +36,7 @@ accountForm.addEventListener('input', event => {
     }
 });
 function openAccount(button, data) {
+    dialogGeneration++;
     opener = button;
     editing = data?.id || null;
     originalAccount = data;
@@ -66,7 +69,7 @@ list.addEventListener('change', async event => {
     if (toggle.dataset.action !== 'enable') return;
     const row = toggle.closest('[data-account]');
     const enabled = toggle.checked;
-    toggle.disabled = true;
+    toggle.setAttribute('aria-disabled','true');
     try {
         const saved = await apiFetch(endpoint(row.dataset.account) + '/toggle',
             {method: 'PATCH', body: JSON.stringify({enabled})});
@@ -76,29 +79,36 @@ list.addEventListener('change', async event => {
         toggle.checked = !enabled;
         showToast(error.message, 'danger');
     } finally {
-        toggle.disabled = false;
+        toggle.removeAttribute('aria-disabled');
     }
 });
 
 list.addEventListener('click', async event => {
+    if (event.target.closest('[aria-disabled="true"]')) {
+        event.preventDefault();
+        return;
+    }
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const row = button.closest('[data-account]');
     const id = row.dataset.account;
     const name = row.querySelector('[data-field="name"]').textContent;
+    const generation = dialogGeneration;
+    button.setAttribute('aria-disabled','true');
     try {
         if (button.dataset.action === 'edit') {
             const data = await apiFetch(endpoint(id));
-            openAccount(button, data);
+            if (generation === dialogGeneration && !accountDialog.open && !deleteDialog.open) openAccount(button, data);
         } else if (button.dataset.action === 'delete') {
+            dialogGeneration++;
             opener = button;
             deleting = row;
             document.getElementById('deleteName').textContent = name;
             document.getElementById('deleteError').textContent = '';
             deleteDialog.showModal();
         } else {
-            button.disabled = true;
             const testCell = row.querySelector('[data-field="test"]');
+            testCell.textContent = 'Testing authentication and recording access…';
             const result = await apiFetch(endpoint(id) + '/test', {method: 'POST'});
             const details = result.errors?.length ? ' ' + result.errors.join(' ') : '';
             let message = result.authenticated
@@ -111,13 +121,13 @@ list.addEventListener('click', async event => {
         if (button.dataset.action === 'test') row.querySelector('[data-field="test"]').textContent = error.message;
         showToast(error.message, 'danger');
     } finally {
-        button.disabled = false;
+        button.removeAttribute('aria-disabled');
     }
 });
 
 async function refreshSavedRow(id) {
     // Render with the same escaped server template as the initial page.
-    const response = await fetch('/accounts', {headers: {Accept: 'text/html'}, cache: 'no-store'});
+    const response = await fetch('/accounts', {headers: {Accept: 'text/html'}, cache: 'no-store', signal: AbortSignal.timeout(15000)});
     if (!response.ok || response.redirected) throw new Error('Refresh Accounts to view the saved change.');
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
     const incoming = [...page.querySelectorAll('#accountsBody [data-account]')].find(row => row.dataset.account === id);
@@ -160,44 +170,58 @@ accountForm.addEventListener('submit', async event => {
         body.revision = originalAccount.revision;
     }
     const save = accountForm.querySelector('[type="submit"]');
-    save.disabled = true;
+    if (save.hasAttribute('aria-disabled')) return;
+    save.setAttribute('aria-disabled','true');
+    const generation = dialogGeneration;
     try {
         const data = await apiFetch(editing ? endpoint(editing) : '/api/accounts',
             {method: editing ? 'PUT' : 'POST', body: JSON.stringify(body)});
         let message = 'Saved ' + data.custom_name + '.';
         try {
-            opener = await refreshSavedRow(data.id);
+            const savedControl = await refreshSavedRow(data.id);
+            if (generation === dialogGeneration) opener = savedControl;
         } catch (refreshError) {
             message += ' ' + refreshError.message;
         }
-        accountDialog.close();
+        if (generation === dialogGeneration) accountDialog.close();
         showToast(message);
     } catch (error) {
+        if (generation !== dialogGeneration) {
+            showToast(error.message, 'danger');
+            return;
+        }
         summary.textContent = error.message;
         if (error.status === 409 && error.message.includes('Account name')) {
             fieldError(accountForm.elements.custom_name, error.message);
             accountForm.elements.custom_name.focus();
         }
     } finally {
-        save.disabled = false;
+        save.removeAttribute('aria-disabled');
     }
 });
 
 document.getElementById('deleteConfirm').addEventListener('click', async event => {
     if (!deleting) return;
     const button = event.currentTarget;
-    button.disabled = true;
+    if (button.hasAttribute('aria-disabled')) return;
+    button.setAttribute('aria-disabled','true');
+    const row = deleting;
+    const generation = dialogGeneration;
     try {
-        await apiFetch(endpoint(deleting.dataset.account), {method: 'DELETE'});
-        opener = (deleting.nextElementSibling || deleting.previousElementSibling)?.querySelector('button') || addButton;
-        deleting.remove();
-        deleting = null;
+        await apiFetch(endpoint(row.dataset.account), {method: 'DELETE'});
+        const next = (row.nextElementSibling || row.previousElementSibling)?.querySelector('button') || addButton;
+        row.remove();
         document.getElementById('noAccounts').hidden = Boolean(list.rows.length);
-        deleteDialog.close();
+        if (generation === dialogGeneration) {
+            opener = next;
+            deleting = null;
+            deleteDialog.close();
+        }
         showToast('Account removed from future runs.');
     } catch (error) {
-        document.getElementById('deleteError').textContent = error.message;
+        if (generation === dialogGeneration) document.getElementById('deleteError').textContent = error.message;
+        else showToast(error.message, 'danger');
     } finally {
-        button.disabled = false;
+        button.removeAttribute('aria-disabled');
     }
 });

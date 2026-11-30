@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Archive · Zoom Capture{% endblock %}
+{% block content %}<h1>Archive</h1>
+{% if configured %}
+<section class="panel"><h2>Tracked recordings</h2><p>Verification reflects the most recent filesystem check. Paths are relative to the configured archive directory.</p>
+{% if rows %}<div class="table-wrap" tabindex="0" role="region" aria-label="Tracked recordings"><table><caption>Tracked recordings · page {{ page }}</caption><thead><tr>
+{% for col in ['UTC date','Meeting and file','State','Archive path','Size','Last verified'] %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.recorded_date }}</td><td>{{ row.topic }}<br>Host {{ row.host_id }}<br>File {{ row.file_id }}</td><td>{{ row.status }}{% if row.error %}<br>{{ row.error }}{% endif %}{% if row.legacy_note %}<br>{{ row.legacy_note }}{% endif %}</td><td>{{ row.destination or "Pending" }}</td><td>{{ row.size if row.size is not none else "Unknown" }} bytes</td><td>{% if row.last_verified %}{% set verified = row.last_verified|utc_epoch %}<time datetime="{{ verified.isoformat() }}">{{ verified.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>{% else %}Pending{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>No tracked recordings on this page.</p>{% endif %}
+<div class="actions">{% if page>1 %}<a href="?page={{page-1}}&amp;legacy_page={{legacy_page or 1}}">Previous tracked recordings</a>{% endif %}{% if has_more %}<a href="?page={{page+1}}&amp;legacy_page={{legacy_page or 1}}">Next tracked recordings</a>{% endif %}</div></section>
+<section class="panel"><h2>Unidentified files</h2><p>These files have no verified recording identity. Zoom Capture preserves them in place.</p>
+{% if legacy %}<ul>{% for item in legacy %}<li>{{ item.path }} · {{ item.size }} bytes</li>{% endfor %}</ul>{% else %}<p>No unidentified files on this page.</p>{% endif %}
+<div class="actions">{% if legacy_page and legacy_page>1 %}<a href="?page={{page}}&amp;legacy_page={{legacy_page-1}}">Previous unidentified files</a>{% endif %}{% if legacy_has_more %}<a href="?page={{page}}&amp;legacy_page={{legacy_page+1}}">Next unidentified files</a>{% endif %}</div></section>
+{% else %}<p>Choose the archive directory in <a href="/settings">Settings</a> to browse its inventory.</p>{% endif %}
+{% endblock %}

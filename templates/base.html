@@ -1,90 +1,27 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="csrf-token" content="{{ csrf_token }}">
-    <title>{% block title %}Zoom Capture{% endblock %}</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-    <link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Zoom Capture{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/style.css') }}">
+  <script src="{{ url_for('static',filename='js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
 </head>
 <body>
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
-        <div class="container">
-            <a class="navbar-brand" href="/">
-                <i class="bi bi-camera-video"></i> Zoom Capture
-            </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
-                    data-bs-target="#navbarNav" aria-controls="navbarNav"
-                    aria-expanded="false" aria-label="Toggle navigation">
-                <span class="navbar-toggler-icon"></span>
-            </button>
-            <div class="collapse navbar-collapse" id="navbarNav">
-                <ul class="navbar-nav">
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/' %}active{% endif %}"
-                           href="/" aria-label="Dashboard">
-                            <i class="bi bi-speedometer2"></i> Dashboard
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/accounts' %}active{% endif %}"
-                           href="/accounts" aria-label="Accounts">
-                            <i class="bi bi-people"></i> Accounts
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/settings' %}active{% endif %}"
-                           href="/settings" aria-label="Settings">
-                            <i class="bi bi-gear"></i> Settings
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/stats' %}active{% endif %}"
-                           href="/stats" aria-label="Statistics">
-                            <i class="bi bi-bar-chart-line"></i> Stats
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/logs' %}active{% endif %}"
-                           href="/logs" aria-label="Logs">
-                            <i class="bi bi-journal-text"></i> Logs
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/manual-run' %}active{% endif %}"
-                           href="/manual-run" aria-label="Manual Run">
-                            <i class="bi bi-play-circle"></i> Manual Run
-                        </a>
-                    </li>
-                </ul>
-                <form action="/logout" method="post" class="d-flex ms-auto">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <button type="submit" class="btn btn-outline-light btn-sm">
-                        <i class="bi bi-box-arrow-right"></i> Logout
-                    </button>
-                </form>
-            </div>
-        </div>
-    </nav>
-
-    <main class="container mt-4 mb-5">
-        <!-- Toast container -->
-        <div class="toast-container position-fixed top-0 end-0 p-3" id="toastContainer"
-             aria-live="polite" aria-atomic="true"></div>
-
-        {% block content %}{% endblock %}
-    </main>
-
-    <footer class="footer mt-auto py-3 bg-light">
-        <div class="container text-center text-muted">
-            <small>Zoom Capture &mdash; Automated Recording Archival</small>
-        </div>
-    </footer>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
-    {% block scripts %}{% endblock %}
-</body>
-</html>
+<a class="skip" href="#main">Skip to main content</a>
+<header><div class="masthead"><span class="brand">Zoom Capture</span>
+{% if request.path not in ['/setup','/login'] %}
+<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary">Sign out</button></form>
+{% endif %}</div>
+{% if request.path not in ['/setup','/login'] %}
+<nav aria-label="Main navigation">
+{% for path,name in [('/','Dashboard'),('/accounts','Accounts'),('/manual-run','Manual Run'),('/archive','Archive'),('/logs','Logs'),('/stats','Statistics'),('/settings','Settings')] %}
+<a href="{{ path }}"{% if request.path==path %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
+</nav>{% endif %}</header>
+<main id="main" tabindex="-1">
+<div id="formError" role="alert" aria-atomic="true"></div><div id="formStatus" role="status" aria-atomic="true"></div>
+<p id="sessionLogin" hidden><a href="/login" target="_blank" rel="noopener">Sign in in another tab</a>, then retry here.</p>
+{% block content %}{% endblock %}
+</main>
+</body></html>

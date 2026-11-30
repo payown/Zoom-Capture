@@ -1,0 +1,11 @@
+{
+  "name": "zoom-capture-browser-regressions",
+  "private": true,
+  "scripts": {
+    "test:browser": "node tests/browser/check.cjs"
+  },
+  "devDependencies": {
+    "axe-core": "4.10.3",
+    "playwright": "1.62.1"
+  }
+}

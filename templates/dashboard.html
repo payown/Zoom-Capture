@@ -1,191 +1,20 @@
 {% extends "base.html" %}
-{% block title %}Dashboard - Zoom Capture{% endblock %}
-
+{% block title %}Dashboard · Zoom Capture{% endblock %}
+{% block scripts %}<script src="/static/js/jobs.js" defer></script>{% endblock %}
 {% block content %}
-<h2 class="mb-4">Dashboard</h2>
-
-<div class="row g-4 mb-4">
-    <!-- Scheduler Status -->
-    <div class="col-md-6 col-lg-3">
-        <div class="card h-100">
-            <div class="card-body">
-                <h6 class="card-subtitle mb-2 text-muted">Scheduler Status</h6>
-                <div id="schedulerStatus">
-                    <span class="status-dot {% if status.scheduler_active %}status-running{% else %}status-stopped{% endif %}"></span>
-                    <strong>{{ "Running" if status.scheduler_active else "Stopped" }}</strong>
-                </div>
-                <p class="card-text mt-2 small text-muted" id="nextRunTime">
-                    {% if status.next_run_time %}
-                        Next run: {{ status.next_run_time }}
-                    {% else %}
-                        No scheduled run
-                    {% endif %}
-                </p>
-                <div class="mt-2">
-                    {% if status.scheduler_active %}
-                        <button class="btn btn-sm btn-outline-danger" onclick="toggleScheduler('stop')">
-                            <i class="bi bi-stop-circle"></i> Stop
-                        </button>
-                    {% else %}
-                        <button class="btn btn-sm btn-outline-success" onclick="toggleScheduler('start')">
-                            <i class="bi bi-play-circle"></i> Start
-                        </button>
-                    {% endif %}
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Last Run Summary -->
-    <div class="col-md-6 col-lg-3">
-        <div class="card h-100">
-            <div class="card-body">
-                <h6 class="card-subtitle mb-2 text-muted">Last Run</h6>
-                <div id="lastRunSummary">
-                    {% if status.last_run %}
-                        <p class="mb-1"><strong>{{ status.last_run.recordings_downloaded }}</strong> downloaded</p>
-                        <p class="mb-1"><strong>{{ status.last_run.recordings_skipped }}</strong> skipped</p>
-                        <p class="mb-1"><strong>{{ status.last_run.errors|length }}</strong> errors</p>
-                        <p class="small text-muted mb-0">
-                            {{ status.last_run.start_time[:19] if status.last_run.start_time else "N/A" }}
-                        </p>
-                    {% else %}
-                        <p class="text-muted">No runs yet</p>
-                    {% endif %}
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Archive Stats -->
-    <div class="col-md-6 col-lg-3">
-        <div class="card h-100">
-            <div class="card-body">
-                <h6 class="card-subtitle mb-2 text-muted">Archive</h6>
-                <p class="mb-1"><strong>{{ archive_stats.total_files }}</strong> files</p>
-                <p class="mb-1"><strong>{{ archive_stats.total_size_human }}</strong></p>
-                <p class="mb-1"><strong>{{ archive_stats.date_folders }}</strong> date folders</p>
-            </div>
-        </div>
-    </div>
-
-    <!-- Accounts -->
-    <div class="col-md-6 col-lg-3">
-        <div class="card h-100">
-            <div class="card-body">
-                <h6 class="card-subtitle mb-2 text-muted">Accounts</h6>
-                <p class="mb-1"><strong>{{ enabled_count }}</strong> enabled / <strong>{{ total_count }}</strong> total</p>
-                <a href="/accounts" class="btn btn-sm btn-outline-primary mt-2">
-                    <i class="bi bi-people"></i> Manage
-                </a>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- Quick Stats -->
-<div class="card mb-4">
-    <div class="card-body d-flex justify-content-between align-items-center">
-        <div>
-            <h6 class="card-subtitle mb-1 text-muted">Recording Stats</h6>
-            <span id="dashStatMeetings">--</span> meetings |
-            <span id="dashStatHours">--</span> hours recorded |
-            <span id="dashStatDownloaded">--</span> downloaded
-        </div>
-        <a href="/stats" class="btn btn-sm btn-outline-primary">
-            <i class="bi bi-bar-chart-line"></i> View All Stats
-        </a>
-    </div>
-</div>
-
-<!-- Current Operation (shown when running) -->
-<div class="card mb-4 d-none" id="currentOperation">
-    <div class="card-body">
-        <h6 class="card-subtitle mb-2 text-muted">Current Operation</h6>
-        <div class="d-flex align-items-center">
-            <div class="spinner-border spinner-border-sm text-primary me-2" role="status">
-                <span class="visually-hidden">Running...</span>
-            </div>
-            <span id="currentOperationText">Processing...</span>
-        </div>
-    </div>
-</div>
-
-<!-- Recent Errors -->
-{% if status.last_run and status.last_run.errors %}
-<div class="card mb-4">
-    <div class="card-header bg-danger text-white">
-        <i class="bi bi-exclamation-triangle"></i> Recent Errors ({{ status.last_run.errors|length }})
-    </div>
-    <div class="card-body p-0">
-        <table class="table table-sm mb-0" aria-label="Recent errors">
-            <thead>
-                <tr>
-                    <th scope="col">Account</th>
-                    <th scope="col">Meeting</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Error</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for error in status.last_run.errors[:10] %}
-                <tr>
-                    <td>{{ error.account }}</td>
-                    <td>{{ error.get("meeting", "N/A") }}</td>
-                    <td><span class="badge bg-danger">{{ error.type }}</span></td>
-                    <td class="small">{{ error.error[:100] }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-</div>
-{% endif %}
-{% endblock %}
-
-{% block scripts %}
-<script>
-    // Poll status when job is running
-    let pollInterval = null;
-
-    function checkStatus() {
-        apiFetch('/api/status').then(status => {
-            if (status.is_running) {
-                document.getElementById('currentOperation').classList.remove('d-none');
-                let text = status.current_account || '';
-                if (status.current_operation) text += ' - ' + status.current_operation;
-                document.getElementById('currentOperationText').textContent = text || 'Processing...';
-                if (!pollInterval) {
-                    pollInterval = setInterval(checkStatus, 3000);
-                }
-            } else {
-                document.getElementById('currentOperation').classList.add('d-none');
-                if (pollInterval) {
-                    clearInterval(pollInterval);
-                    pollInterval = null;
-                    // Refresh page to show updated stats
-                    location.reload();
-                }
-            }
-        }).catch(() => {});
-    }
-
-    function toggleScheduler(action) {
-        apiFetch('/api/scheduler/' + action, { method: 'POST' }).then(() => {
-            location.reload();
-        }).catch(err => {
-            showToast('Failed to ' + action + ' scheduler: ' + err.message, 'danger');
-        });
-    }
-
-    // Load quick stats
-    apiFetch('/api/stats/summary').then(data => {
-        document.getElementById('dashStatMeetings').textContent = data.total_meetings.toLocaleString();
-        document.getElementById('dashStatHours').textContent = Math.round(data.total_duration_minutes / 60).toLocaleString();
-        document.getElementById('dashStatDownloaded').textContent = data.total_downloaded.toLocaleString();
-    }).catch(() => {});
-
-    // Initial check
-    checkStatus();
-</script>
+<h1>Dashboard</h1>
+<section class="panel"><h2>Scheduling</h2><dl class="metrics">
+<div><dt>Scheduler</dt><dd id="schedulerHealth">{{ "Active" if status.scheduler_active else "Stopped or unavailable" }}</dd></div>
+<div><dt>Next scheduled run</dt><dd id="nextRun">{{ status.next_run_time or "None scheduled" }}</dd></div>
+<div><dt>Enabled accounts</dt><dd>{{ enabled_count }} of {{ total_count }}</dd></div></dl>
+<p id="clockFault">{{ status.scheduler_error or "" }}</p>
+<div class="actions"><button id="startClock" type="button">Start scheduling</button><button id="stopClock" type="button" class="secondary">Stop scheduling</button><a href="/manual-run">Run manually</a></div></section>
+{% include "_job_status.html" %}
+<section class="panel"><h2>Archive inventory</h2>{% if archive_stats %}
+{% if archive_stats.last_scan %}{% set scanned = archive_stats.last_scan|utc_epoch %}<p>Last inventory scan <time datetime="{{ scanned.isoformat() }}">{{ scanned.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>.</p>
+{% else %}<p>No inventory scan completed for this directory.</p>{% endif %}
+<dl class="metrics"><div><dt>Verified files at last check</dt><dd>{{ archive_stats.total_files }}</dd></div><div><dt>Verified audio size</dt><dd>{{ archive_stats.total_size_human }}</dd></div><div><dt>Unidentified files indexed</dt><dd>{{ archive_stats.legacy_count }}</dd></div></dl>
+{% else %}<p>Configure the archive directory in Settings.</p>{% endif %}
+<p><a href="/archive">Browse archive inventory</a></p></section>
+<section class="panel"><h2>Recording statistics</h2><p id="quickStats">Loading meeting statistics…</p><a href="/stats">View all statistics</a></section>
 {% endblock %}

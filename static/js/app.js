@@ -1,98 +1,53 @@
-/**
- * Zoom Capture - Core JavaScript
- * Plain vanilla JS + Fetch API
- */
-
-// --- CSRF Token ---
-function getCsrfToken() {
-    const meta = document.querySelector('meta[name="csrf-token"]');
-    return meta ? meta.getAttribute('content') : '';
-}
-
-/**
- * Wrapper around fetch() that handles CSRF, JSON, and errors.
- */
+"use strict";
 async function apiFetch(url, options = {}) {
-    const defaults = {
-        headers: {
-            'X-CSRF-Token': getCsrfToken(),
-        },
-    };
-
-    // Set Content-Type for JSON bodies
-    if (options.body && typeof options.body === 'string') {
-        defaults.headers['Content-Type'] = 'application/json';
-    }
-
-    const merged = {
-        ...defaults,
-        ...options,
-        headers: { ...defaults.headers, ...(options.headers || {}) },
-    };
-
-    const response = await fetch(url, merged);
-
-    if (!response.ok) {
-        let errorMsg;
-        try {
-            const errData = await response.json();
-            errorMsg = errData.error || errData.message || response.statusText;
-        } catch {
-            errorMsg = response.statusText;
+    const method = (options.method || "GET").toUpperCase();
+    const mutates = !["GET", "HEAD"].includes(method);
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    const headers = new Headers(options.headers || {});
+    if (options.body && typeof options.body === "string") headers.set("Content-Type", "application/json");
+    for (let attempt = 0; attempt < 2; attempt++) {
+        if (mutates) headers.set("X-CSRF-Token", meta.content);
+        const response = await fetch(url, {...options, headers, credentials:"same-origin", cache:"no-store",
+            signal: options.signal || AbortSignal.timeout(90000)});
+        if (response.status === 204) return null;
+        const body = response.headers.get("content-type")?.includes("application/json")
+            ? await response.json() : null;
+        if (response.ok && body !== null) return body;
+        if (mutates && attempt === 0 && response.status === 403 && body?.code === "csrf") {
+            // Only replay after the server expressly rejected the request before mutation.
+            const fresh = await apiFetch("/api/csrf");
+            meta.content = fresh.token;
+            document.querySelectorAll('input[name="csrf_token"]').forEach(input => {input.value=fresh.token;});
+            continue;
         }
-        throw new Error(errorMsg);
+        const error = new Error(body?.error || ("Request failed (HTTP " + response.status + ")."));
+        error.status = response.status;
+        if (response.status === 401 && !["/login","/setup"].includes(location.pathname)) {
+            const link = document.getElementById("sessionLogin");
+            if (link) link.hidden = false;
+        }
+        throw error;
     }
-
-    // Handle 204 No Content
-    if (response.status === 204) {
-        return null;
-    }
-
-    const contentType = response.headers.get('content-type');
-    if (contentType && contentType.includes('application/json')) {
-        return response.json();
-    }
-    return response.text();
 }
 
-// --- Toast Notifications ---
-function showToast(message, type = 'success') {
-    const container = document.getElementById('toastContainer');
-    if (!container) return;
-
-    const bgClass = {
-        success: 'bg-success',
-        danger: 'bg-danger',
-        warning: 'bg-warning text-dark',
-        info: 'bg-info',
-    }[type] || 'bg-success';
-
-    const toastId = 'toast-' + Date.now();
-    const toastHtml = `
-        <div id="${toastId}" class="toast align-items-center ${bgClass} text-white border-0"
-             role="alert" aria-live="assertive" aria-atomic="true">
-            <div class="d-flex">
-                <div class="toast-body">${escapeHtmlGlobal(message)}</div>
-                <button type="button" class="btn-close btn-close-white me-2 m-auto"
-                        data-bs-dismiss="toast" aria-label="Close"></button>
-            </div>
-        </div>
-    `;
-
-    container.insertAdjacentHTML('beforeend', toastHtml);
-    const toastEl = document.getElementById(toastId);
-    const toast = new bootstrap.Toast(toastEl, { delay: 5000 });
-    toast.show();
-
-    // Clean up after hidden
-    toastEl.addEventListener('hidden.bs.toast', () => {
-        toastEl.remove();
-    });
+function showToast(message, type = "success") {
+    const failed = ["error", "danger", "warning"].includes(type);
+    document.getElementById(failed ? "formStatus" : "formError").textContent = "";
+    document.getElementById(failed ? "formError" : "formStatus").textContent = message;
 }
 
-function escapeHtmlGlobal(text) {
-    if (!text) return '';
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+function formatBytes(value) {
+    const bytes = Number(value || 0);
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    const i = bytes > 0 ? Math.min(4,Math.max(0,Math.floor(Math.log(bytes)/Math.log(1024)))) : 0;
+    return (bytes / 1024**i).toLocaleString(undefined,{maximumFractionDigits:1}) + " " + units[i];
 }
+
+const signOut = document.querySelector('form[action="/logout"]');
+if (signOut) signOut.addEventListener("submit",async event => {
+    event.preventDefault();
+    try {
+        signOut.elements.csrf_token.value = (await apiFetch("/api/csrf")).token;
+        signOut.submit();
+    } catch (error) { showToast(error.message,"error"); }
+});
