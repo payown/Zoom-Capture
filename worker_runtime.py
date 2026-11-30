@@ -80,7 +80,13 @@ class RunLedger:
                 CREATE TABLE IF NOT EXISTS worker_clock (
                     id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 1,
                     heartbeat TEXT, last_day TEXT, next_run TEXT, fault TEXT);
-                INSERT OR IGNORE INTO worker_clock(id) VALUES(1);
+                INSERT OR IGNORE INTO worker_clock(id,enabled) VALUES(1,0);
+                CREATE TABLE IF NOT EXISTS worker_due(
+                    id INTEGER PRIMARY KEY CHECK(id=1), first_day TEXT NOT NULL,
+                    through_day TEXT NOT NULL,retry_at REAL NOT NULL DEFAULT 0,fault TEXT);
+                CREATE TABLE IF NOT EXISTS attendance_maintenance (
+                    id INTEGER PRIMARY KEY CHECK(id=1), last_success TEXT, fault TEXT);
+                INSERT OR IGNORE INTO attendance_maintenance(id) VALUES(1);
             """)
 
     @contextmanager
@@ -113,6 +119,22 @@ class RunLedger:
             )
             if scheduled_day:
                 db.execute("UPDATE worker_clock SET last_day=? WHERE id=1", (scheduled_day,))
+                db.execute("DELETE FROM worker_due WHERE id=1 AND through_day<=?", (scheduled_day,))
+
+    def pending_day(self, day=None, first_day=None):
+        with self.connection() as db:
+            if day:
+                db.execute("""INSERT INTO worker_due(id,first_day,through_day)
+                    SELECT 1,?,? FROM worker_clock WHERE id=1 AND (last_day IS NULL OR last_day<?)
+                    ON CONFLICT(id) DO UPDATE SET through_day=MAX(through_day,excluded.through_day)""",
+                           (first_day or day, day, day))
+            row = db.execute("SELECT * FROM worker_due WHERE id=1").fetchone()
+            return dict(row) if row else None
+
+    def defer_day(self, until):
+        with self.connection() as db:
+            db.execute("""UPDATE worker_due SET retry_at=?,fault='Scheduled dispatch failed. Its occurrence is retained for retry.'
+                        WHERE id=1""", (until,))
 
     def recover(self):
         # Caller holds the OS job lock. Its previous holder cannot still publish.
@@ -134,7 +156,15 @@ class RunLedger:
                     "error": "Worker stopped. The next run reconciles interrupted work.",
                 }
             )
-            self.save(result)
+            # The job outcome and the renewed occurrence are committed together.
+            with self.connection() as db:
+                db.execute("UPDATE worker_runs SET state=?,success=0,result=? WHERE job_id=?",
+                           (result["state"], json.dumps(result), result["job_id"]))
+                if result["kind"] == "scheduled" and result.get("scheduled_through"):
+                    db.execute("""INSERT INTO worker_due(id,first_day,through_day) VALUES(1,?,?)
+                        ON CONFLICT(id) DO UPDATE SET first_day=MIN(first_day,excluded.first_day),
+                            through_day=MAX(through_day,excluded.through_day)""",
+                               (result.get("scheduled_from") or result["scheduled_through"], result["scheduled_through"]))
 
     def clock(self, **fields):
         if not set(fields) <= {"enabled", "heartbeat", "next_run", "fault"}:
@@ -157,11 +187,18 @@ class RunLedger:
             ).fetchone()
             return json.loads(row[0]) if row else None
 
+    def attendance_maintenance(self, *, checked=None, fault=None):
+        with self.connection() as db:
+            if checked or fault:
+                db.execute("UPDATE attendance_maintenance SET last_success=COALESCE(?,last_success),fault=? WHERE id=1",
+                           (checked, fault))
+            return dict(db.execute("SELECT last_success,fault FROM attendance_maintenance WHERE id=1").fetchone())
+
 
 class WorkerRuntime:
     """The scheduler lock lives for the owner clock's lifetime. The run lock also covers manual jobs."""
 
-    def __init__(self, config, db_path):
+    def __init__(self, config, db_path, maintenance=None, offline=False):
         self._config = config
         self.ledger = RunLedger(db_path)
         self._control = threading.RLock()
@@ -172,6 +209,10 @@ class WorkerRuntime:
         self._workers_lock = threading.Lock()
         self._closing = False
         self._checked_retries = 0
+        self._maintenance = maintenance
+        self._offline = offline
+        self._maintenance_day = None
+        self._maintenance_retry = 0
 
     def start_service(self):
         """Start the owning clock if free; honor the persisted scheduler preference."""
@@ -199,6 +240,8 @@ class WorkerRuntime:
             raise RuntimeError("Scheduler did not report ready. Check state storage availability.")
 
     def start(self):
+        if self._offline:
+            raise RuntimeError("Restart without offline inspection before enabling scheduling.")
         self._validate_schedule(self._config.get_settings())
         self.ledger.clock(enabled=1, fault=None)
         self.start_service()
@@ -241,6 +284,7 @@ class WorkerRuntime:
 
     def _clock_loop(self, lock, ready):
         try:
+            self._active_run()
             while not self._quit.is_set():
                 try:
                     self._tick()
@@ -265,27 +309,57 @@ class WorkerRuntime:
     def _tick(self):
         state = self.ledger.clock()
         now = now_utc()
-        if not state["enabled"]:
-            self.ledger.clock(heartbeat=now.isoformat(), next_run=None, fault=None)
+        self._check_maintenance(now)
+        if self._offline or not state["enabled"]:
+            fault = ("Offline inspection owns the scheduler. Restart it with serve to enable recording jobs."
+                     if self._offline and state["enabled"] else None)
+            self.ledger.clock(heartbeat=now.isoformat(), next_run=None, fault=fault)
             return
         clock, zone = self._validate_schedule(self._config.get_settings())
         day = now.astimezone(zone).date()
         due = deadline(day, clock, zone)
-        if now >= due.astimezone(timezone.utc) and state["last_day"] != day.isoformat():
-            # Recheck on the next tick if an administrator's job currently owns the archive.
+        elapsed = now >= due.astimezone(timezone.utc)
+        latest_due = day if elapsed else day - timedelta(days=1)
+        # A fresh clock begins with today's schedule. Existing watermarks also
+        # account for days that elapsed while the service was unavailable.
+        observed = latest_due.isoformat() if (elapsed or state["last_day"]) else None
+        first = (date.fromisoformat(state["last_day"]) + timedelta(days=1)).isoformat() if state["last_day"] else None
+        pending = self.ledger.pending_day(observed if observed and (state["last_day"] or "") < observed else None, first)
+        fault = pending["fault"] if pending else None
+        if pending and pending["retry_at"] <= now.timestamp():
             try:
-                self._submit("scheduled", None, None, False, day.isoformat())
+                self._submit("scheduled", None, None, False, pending["through_day"])
             except Timeout:
                 pass
+            except Exception:
+                self.ledger.defer_day(now.timestamp() + 60)
+                raise
         elif now.timestamp() >= self._checked_retries:
             self._checked_retries = now.timestamp() + 60
             self._dispatch_retries(now)
         if due.astimezone(timezone.utc) <= now:
             due = deadline(day + timedelta(days=1), clock, zone)
-        self.ledger.clock(heartbeat=now.isoformat(), next_run=due.isoformat(), fault=None)
+        self.ledger.clock(heartbeat=now.isoformat(), next_run=due.isoformat(), fault=fault)
 
     def _dispatch_retries(self, instant):
         """Concrete workers can dispatch eligible archival retries between daily runs."""
+
+    def _check_maintenance(self, now):
+        if not self._maintenance:
+            return
+        if now.timestamp() < self._maintenance_retry and self._maintenance_day in (None, now.date()):
+            return
+        try:
+            self._maintenance()
+        except Exception as error:
+            logger.error("Attendance maintenance failed (%s)", type(error).__name__)
+            self._maintenance_day = now.date()
+            self._maintenance_retry = now.timestamp() + 60
+            self.ledger.attendance_maintenance(fault="Attendance expiration failed. Check state storage and service permissions.")
+        else:
+            self.ledger.attendance_maintenance(checked=now.isoformat())
+            self._maintenance_day = now.date()
+            self._maintenance_retry = now.timestamp() + 3600
 
     def run_now(self, target_date=None, account_ids=None, download_all=False):
         try:
@@ -294,6 +368,8 @@ class WorkerRuntime:
             raise RuntimeError("An archival job is already running.") from None
 
     def _submit(self, kind, target_date, account_ids, history, scheduled_day=None):
+        if self._offline:
+            raise RuntimeError("Recording admission is disabled during offline inspection.")
         guard = self.ledger.acquire("run")
         job = None
         try:
@@ -310,13 +386,17 @@ class WorkerRuntime:
                     raise ValueError("Choose one or more enabled accounts.")
                 enabled = [a for a in enabled if a["id"] in selected]
             job = empty_result(kind, enabled)
+            pending = self.ledger.pending_day() if scheduled_day else None
+            if pending:
+                job["scheduled_from"] = pending["first_day"]
+                job["scheduled_through"] = scheduled_day
             with self._workers_lock:
                 if self._closing:
                     raise RuntimeError("Worker is shutting down.")
-                self.ledger.save(job, scheduled_day)
+                self.ledger.save(job)
                 thread = threading.Thread(
                     target=self._run_owned,
-                    args=(guard, job, enabled, settings, target_date, history),
+                    args=(guard, job, enabled, settings, target_date, history, scheduled_day),
                     name="archive-job",
                     daemon=False,
                 )
@@ -343,9 +423,11 @@ class WorkerRuntime:
             if job is None and guard.is_locked:
                 guard.release()
 
-    def _run_owned(self, guard, job, accounts, settings, target_date, history):
+    def _run_owned(self, guard, job, accounts, settings, target_date, history, scheduled_day=None):
         try:
             try:
+                if scheduled_day:
+                    self.ledger.save(job, scheduled_day)
                 self._process(job, accounts, settings, target_date, history)
             except Exception as exc:
                 job.update(state="failed", success=False)
@@ -405,7 +487,7 @@ class WorkerRuntime:
         finally:
             handler.close()
 
-    def get_status(self, job_id=None):
+    def _active_run(self):
         active = self.ledger.get_run("state='running'")
         if active:
             try:
@@ -418,6 +500,10 @@ class WorkerRuntime:
                     active = None
                 finally:
                     guard.release()
+        return active
+
+    def get_status(self, job_id=None):
+        active = self._active_run()
         clock = self.ledger.clock()
         beat = datetime.fromisoformat(clock["heartbeat"]) if clock["heartbeat"] else None
         healthy = bool(beat and (now_utc() - beat).total_seconds() < 15 and not clock["fault"])
@@ -429,12 +515,14 @@ class WorkerRuntime:
             else:
                 owner.release()
                 healthy = False
-        enabled = bool(clock["enabled"] and healthy)
+        enabled = bool(clock["enabled"] and healthy and not self._offline)
         last = self.ledger.get_run("state!='running'")
         selected = self.ledger.get_run("job_id=?", (job_id,)) if job_id else active or last
         return {
             "is_running": bool(active),
+            "attendance_maintenance": self.ledger.attendance_maintenance(),
             "scheduler_active": enabled,
+            "pending_schedule": self.ledger.pending_day(),
             "next_run_time": clock["next_run"] if enabled else None,
             "scheduler_error": clock["fault"]
             or ("Scheduler heartbeat expired." if beat and not healthy else None),

@@ -46,6 +46,7 @@ class ZoomClient(ZoomTransport):
         seen = set()
         listed_ids = set()
         total = None
+        pages = None
         count = 0
         page_number = 1
         while True:
@@ -88,16 +89,28 @@ class ZoomClient(ZoomTransport):
                 count += 1
                 yield item
             cursor = body.get("next_page_token", "")
-            if cursor == "":
-                if (
-                    key == "users"
-                    and type(body.get("page_count")) is int
-                    and page_number < body["page_count"]
+            if "page_count" in body:
+                reported_pages = body["page_count"]
+                if type(reported_pages) is not int or reported_pages < 0 or (
+                    pages is not None and pages != reported_pages
                 ):
+                    raise ZoomAPIError("Zoom returned an inconsistent page count. Retry discovery.")
+                pages = reported_pages
+            current = body.get("page_number", page_number)
+            if pages == 0 and count == 0 and not cursor and type(current) is int and current == 0:
+                current = 1
+            if type(current) is not int or current != page_number or (
+                pages == 0 and count > 0 or pages is not None and 0 < pages < current
+            ):
+                raise ZoomAPIError("Zoom returned inconsistent pagination metadata. Retry discovery.")
+            if cursor == "":
+                if key == "users" and pages is not None and page_number < pages:
                     if not items:
                         raise ZoomAPIError("Zoom returned an empty nonterminal user page.")
                     page_number += 1
                     continue
+                if pages is not None and page_number < pages:
+                    raise ZoomAPIError("Zoom omitted a continuation for an incomplete page.")
                 if total is not None and count != total:
                     raise ZoomAPIError(
                         "Zoom pagination ended before the reported total. Discovery is incomplete."
@@ -107,6 +120,8 @@ class ZoomClient(ZoomTransport):
                 raise ZoomAPIError(
                     "Zoom returned an invalid continuation token. Discovery is incomplete."
                 )
+            if pages is not None and page_number >= pages:
+                raise ZoomAPIError("Zoom returned a continuation beyond the reported last page.")
             seen.add(cursor)
             page_number += 1
 

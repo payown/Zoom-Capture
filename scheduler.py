@@ -3,7 +3,9 @@
 import copy
 import os
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,17 +28,21 @@ COUNTERS = (
 DONE = {"success", "no_recordings"}
 
 
+class SourceSizeConflict(FileValidationError):
+    """Provider responses disagree on the same file's authoritative byte count."""
+
+
 def counters():
     return dict.fromkeys(COUNTERS, 0)
 
 
-def utc_day(stamp):
+def utc_instant(stamp):
     if not isinstance(stamp, str):
         raise ValueError("Recording timestamp is missing.")
     instant = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     if instant.tzinfo is None:
         raise ValueError("Recording timestamp has no time zone.")
-    return instant.astimezone(timezone.utc).date()
+    return instant.astimezone(timezone.utc)
 
 
 def safe_reason(exc):
@@ -60,16 +66,22 @@ def combined(states):
 
 
 class SchedulerService(WorkerRuntime):
-    def __init__(self, config_manager, stats_manager=None):
+    def __init__(self, config_manager, stats_manager=None, offline=False):
         self._stats = stats_manager
         db = (
             stats_manager.db_path
             if stats_manager
             else Path(config_manager.config_path).with_name("zoom_capture.db")
         )
-        super().__init__(config_manager, db)
+        maintenance = (lambda: stats_manager.apply_attendance_retention(config_manager)) if stats_manager else None
+        super().__init__(config_manager, db, maintenance=maintenance, offline=offline)
         self.discovery = DiscoveryState(self.ledger)
         self.archive = ArchiveStore(db)
+
+    def get_status(self, job_id=None, coverage_offset=0):
+        result = super().get_status(job_id)
+        result["coverage_gaps"], result["coverage_gap_count"] = self.discovery.coverage(offset=coverage_offset)
+        return result
 
     def _dispatch_retries(self, instant):
         pending = self.discovery.retry_accounts(instant.timestamp())
@@ -81,7 +93,7 @@ class SchedulerService(WorkerRuntime):
             if not a.get("enabled") or a.get("host_mode") not in ("selected", "all_active"):
                 continue
             eligible_hosts = {h for acct, h in pending if acct == a["id"]}
-            if a["host_mode"] == "selected":
+            if a["host_mode"] == "selected" and "" not in eligible_hosts:
                 intended = set()
                 for host in a["host_ids"]:
                     intended.update(self.discovery.known_hosts(a["id"], host))
@@ -111,6 +123,7 @@ class SchedulerService(WorkerRuntime):
         try:
             if job["kind"] != "retry":
                 self.archive.scan(root)
+                self.archive.recover_known(root)
         except Exception as exc:
             job.update(state="failed")
             job["errors"].append(
@@ -121,7 +134,7 @@ class SchedulerService(WorkerRuntime):
         retention_error = None
         if self._stats:
             try:
-                self._stats.purge_participants(settings.get("participant_retention_days", 30))
+                self._stats.apply_attendance_retention(self._config)
             except Exception:
                 retention_error = {
                     "account": "System",
@@ -156,19 +169,28 @@ class SchedulerService(WorkerRuntime):
                 )
                 self.ledger.save(job)
 
-        def handle(index, account):
+        def prepare(index, account):
             report = copy.deepcopy(job["accounts"][index])
             task = AccountRun(
                 self, account, report, job["job_id"], settings, lambda: update(index, report)
             )
-            task.run(target_date, history, job["kind"] == "retry")
-            update(index, report)
+            return task
 
         try:
-            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="zoom-account") as pool:
-                futures = [pool.submit(handle, i, a) for i, a in enumerate(accounts)]
-                for future in futures:
-                    future.result()
+            with ExitStack() as sessions, ThreadPoolExecutor(max_workers=4, thread_name_prefix="zoom-account") as pool:
+                tasks = []
+                for index, account in enumerate(accounts):
+                    task = prepare(index, account)
+                    sessions.callback(task.remote.close)
+                    tasks.append(task)
+                futures = [pool.submit(task.run, target_date, history, job["kind"] == "retry") for task in tasks]
+                for f in futures:
+                    f.result()
+                # All selected accounts finish their media phase before optional attendance
+                # can occupy any worker slot.
+                optional = [pool.submit(task.finish) for task in tasks]
+                for f in optional:
+                    f.result()
         finally:
             if self._stats:
                 self._stats.sync_archive_status(root)
@@ -198,10 +220,13 @@ class AccountRun:
         self.account_id = account["id"]
         self.root = settings["base_archive_path"]
         self.today = now_utc().date()
-        self.seen = set()
+        self.seen = {}
+        self.conflicts = set()
         self.listed_hosts = {}
         self.reported_missing = set()
         self.attendance = set()
+        self.locators = OrderedDict()
+        self.mark_success = False
         self.remote = ZoomClient(
             account["account_id"], account["client_id"], account["client_secret"], report["account"]
         )
@@ -229,17 +254,38 @@ class AccountRun:
 
     def run(self, target, history, retry_only):
         error = None
+        roster_complete = False
+        blocked_until = None
+        first = target or self.today - timedelta(days=self.settings.get(
+            "history_days" if history else "reconciliation_days", 365 if history else 7) - 1)
+        last = target or self.today
+        self.store.account_name(self.account_id, self.report["account"])
         try:
+            if not retry_only:
+                first = self.store.begin_roster(self.account_id, first, last, target is None and not history)
             cooldown = self.store.cooldown(self.account_id)
             if cooldown > now_utc().timestamp():
+                blocked_until = cooldown
                 raise ZoomRateLimitError(max(1, int(cooldown - now_utc().timestamp()) + 1))
             self.operation("Authenticating")
             self.remote.authenticate()
             self.report["authenticated"] = True
             self.operation("Identifying intended recording hosts")
-            for selector in self.remote.iter_hosts(
-                self.account.get("host_mode"), self.account.get("host_ids", [])
-            ):
+            selectors = []
+            roster_error = None
+            roster_ranges = self.store.gap_ranges(self.account_id, "")
+            try:
+                for selector in self.remote.iter_hosts(self.account.get("host_mode"), self.account.get("host_ids", [])):
+                    self.store.note_selector(self.account_id, selector, roster_ranges)
+                    selectors.append(selector)
+                roster_complete = True
+                self.store.roster_complete(self.account_id)
+                self.refresh_roster(selectors)
+            except ZoomRateLimitError:
+                raise
+            except (ZoomAPIError, ZoomAuthError) as exc:
+                roster_error = exc
+            for selector in selectors:
                 self.host = {
                     "host": selector,
                     "state": "running",
@@ -259,26 +305,42 @@ class AccountRun:
                         "partial" if self.host["recordings_discovered"] else "unknown"
                     )
                 self.host = None
+            if roster_error:
+                raise roster_error
+            self.refresh_roster(selectors)
             if not self.report["hosts"]:
                 self.report["coverage_note"] = (
                     "No active recording hosts matched the configured coverage."
                 )
             self.report["state"] = combined([h["state"] for h in self.report["hosts"]])
-            self.collect_attendance()
-            if self.report["state"] in DONE and target is None and not history and not retry_only:
-                self.service._config.update_account_last_run(self.account_id)
+            gaps, total = self.store.coverage(self.account_id, day=str(target) if target else None)
+            for g in gaps:
+                self.problem("COVERAGE_GAP", g["reason"], host=g["host"], file=g["file"], meeting=g["meeting"],
+                             first_day=g["first_day"], last_day=g["last_day"])
+            if total:
+                self.report["coverage_gap_count"] = total
+                if self.report["state"] in DONE:
+                    self.report["state"] = "partial"
+            self.mark_success = target is None and not history and not retry_only
         except ZoomRateLimitError as exc:
-            self.store.defer(self.account_id, now_utc().timestamp() + exc.retry_after)
+            until = blocked_until or now_utc().timestamp() + exc.retry_after
+            if blocked_until is None:
+                self.store.defer(self.account_id, until)
             self.problem("RATE_LIMIT", safe_reason(exc))
             error = "awaiting_retry"
+            if not roster_complete:
+                self.store.gap(self.account_id, "", first, last, "retry", safe_reason(exc),
+                               until)
         except Exception as exc:
+            if not roster_complete:
+                status = "unavailable" if isinstance(exc, ZoomAuthError) or getattr(exc, "status_code", 0) in (401,403,404,410) else "retry"
+                self.store.gap(self.account_id, "", first, last, status, safe_reason(exc),
+                               now_utc().timestamp() + 900)
             self.problem(
                 "AUTH_FAILURE" if isinstance(exc, ZoomAuthError) else "DISCOVERY_ERROR",
                 safe_reason(exc),
             )
             error = "failed" if isinstance(exc, ZoomAuthError) else "unknown"
-        finally:
-            self.remote.close()
         if error:
             completed = self.report["recordings_downloaded"] or self.report["recordings_skipped"]
             self.report["state"] = (
@@ -287,11 +349,31 @@ class AccountRun:
                 else error
             )
         self.report["operation"] = self.report["state"]
+        self.notify()
+
+    def refresh_roster(self, selectors):
+        active = set(selectors)
+        for selector in selectors:
+            if "@" in selector:
+                active.update(self.store.known_hosts(self.account_id, selector))
+        self.store.roster(self.account_id, active)
+
+    def finish(self):
+        try:
+            self.collect_attendance()
+            if self.mark_success and self.report["state"] in DONE:
+                self.service._config.update_account_last_run(self.account_id)
+        except ZoomRateLimitError as exc:
+            self.store.defer(self.account_id, now_utc().timestamp() + exc.retry_after)
+            self.problem("ATTENDANCE_INCOMPLETE", safe_reason(exc))
+            self.report["state"] = "partial"
+        finally:
+            self.report["operation"] = self.report["state"]
+            self.notify()
 
     def run_host(self, selector, target, history, retry_only):
         for canonical in self.store.known_hosts(self.account_id, selector):
             if not retry_only:
-                self.service.archive.reconcile(self.root, self.account_id, canonical)
                 self.store.outstanding(self.account_id, canonical, self.root_name(), None)
         ranges = (
             []
@@ -306,24 +388,69 @@ class AccountRun:
                 history,
             )
         )
+        planned = {(a, b) for a, b, _ in ranges}
+        for a, b in self.store.gap_ranges(self.account_id, selector, now_utc().timestamp() if retry_only else None):
+            if (a, b) not in planned and (target is None or a == b == target):
+                ranges.append((a, b, "gap"))
         continuing = True
         for first, last, kind in ranges:
             interval = {"from": str(first), "to": str(last), "complete": False}
             self.host["intervals"].append(interval)
             self.operation(f"Discovering {selector}, {first} through {last}")
             malformed = False
+            failure = None
+            prior_failures = {}
+            denied = []
+            self.store.gap(self.account_id, selector, first, last, "checking", "Inventory was interrupted before completion.", 0)
             try:
+                # Drain a prior interrupted page before it can be replaced by a changed listing.
+                for row_id, meeting in self.store.drain(self.account_id, selector, first, last):
+                    if self.process_listed(selector, meeting):
+                        self.store.finish_listed(row_id)
+                    else:
+                        prior_failures[row_id] = self.detail_denial
                 for meeting in self.remote.iter_recordings(selector, first, last):
-                    if not self.meeting(selector, meeting):
+                    if not self.queue_meeting(selector, first, last, meeting):
                         malformed = True
-                interval["complete"] = not malformed
-            except ZoomRateLimitError:
-                raise
             except Exception as exc:
+                failure = exc
                 self.problem("DISCOVERY_ERROR", safe_reason(exc))
-            if interval["complete"] and (continuing or kind != "forward"):
-                self.store.checkpoint(self.account_id, selector, kind, last)
-            elif kind == "forward":
+            try:
+                if not isinstance(failure, ZoomRateLimitError):
+                    for row_id, meeting in self.store.drain(self.account_id, selector, first, last):
+                        if row_id in prior_failures:
+                            denial = prior_failures[row_id]
+                        elif self.process_listed(selector, meeting):
+                            self.store.finish_listed(row_id)
+                            continue
+                        else:
+                            denial = self.detail_denial
+                        if denial:
+                            denied.append(denial)
+                        else:
+                            malformed = True
+            except ZoomRateLimitError as exc:
+                failure = exc
+            interval["complete"] = failure is None and not malformed and not denied
+            if interval["complete"]:
+                if continuing or kind != "forward":
+                    self.store.checkpoint(self.account_id, selector, kind, last)
+                self.store.clear_interval(self.account_id, selector, first, last)
+                canonical = self.listed_hosts.get(selector)
+                if canonical and canonical != selector:
+                    self.store.clear_interval(self.account_id, canonical, first, last)
+            else:
+                reason = safe_reason(failure) if failure else "Recording inventory is incomplete. Recheck provider metadata."
+                status = "unavailable" if getattr(failure, "status_code", None) in (401,403,404,410) else "retry"
+                if denied and not failure:
+                    reason = denied[0]
+                    if not malformed:
+                        status = "unavailable"
+                self.store.gap(self.account_id, selector, first, last, status, reason,
+                               now_utc().timestamp() + getattr(failure, "retry_after", 900))
+            if isinstance(failure, ZoomRateLimitError):
+                raise failure
+            if not interval["complete"] and kind == "forward":
                 continuing = False
         # A date-specific manual run limits retries to the date selected.
         if target is None:
@@ -346,7 +473,10 @@ class AccountRun:
                             file=fid,
                         )
                     self.reported_missing.add(identity)
-        host = self.host
+        self.finish_host(self.host)
+
+    @staticmethod
+    def finish_host(host):
         has_output = host["recordings_downloaded"] or host["recordings_skipped"]
         incomplete = any(not i["complete"] for i in host["intervals"])
         trouble = (
@@ -371,6 +501,9 @@ class AccountRun:
             host["state"] = "success" if has_output else "no_recordings"
 
     def recording_host(self, selector, meeting, expected=None):
+        tenant = meeting.get("account_id")
+        if tenant is not None and tenant != self.account["account_id"]:
+            raise ZoomAPIError("Recording account differs from the configured Zoom account.")
         email_selector = "@" in selector
         canonical = identifier(meeting.get("host_id") or (None if email_selector else selector))
         if expected is not None and canonical != expected:
@@ -395,15 +528,135 @@ class AccountRun:
             )
         return canonical
 
+    @staticmethod
+    def file_inventory(meeting):
+        primary = meeting.get("recording_files")
+        tracks = meeting.get("participant_audio_files", [])
+        collections = (primary, tracks)
+        files = [item for group in collections if isinstance(group, list) for item in group]
+        return files, all(isinstance(group, list) for group in collections)
+
+    def queue_meeting(self, selector, first, last, meeting):
+        """Stage scoped page metadata before asking Zoom for the continuation.
+
+        Signed locators are bounded in memory. The private database retains only
+        enough metadata to identify work and request a fresh locator after restart.
+        """
+        try:
+            if not isinstance(meeting, dict):
+                raise ZoomAPIError("Zoom returned an invalid meeting.")
+            mid = identifier(meeting.get("uuid"))
+            self.recording_host(selector, meeting)
+            utc_instant(meeting.get("start_time"))
+            files, complete = self.file_inventory(meeting)
+        except (ZoomAPIError, ValueError) as exc:
+            self.problem("MEETING_SCHEMA", safe_reason(exc))
+            self.increment("action_required")
+            return False
+        data = {key: meeting[key] for key in ("uuid","account_id","host_id","host_email","start_time","duration",
+                                              "topic","type","total_size","recording_count") if key in meeting}
+        data["recording_files"] = []
+        if not complete:
+            data["incomplete_file_list"] = True
+        for item in files:
+            if not isinstance(item, dict):
+                data["recording_files"].append(None)
+                continue
+            metadata = {k: item[k] for k in ("id","file_type","status","file_size","recording_start","recording_end")
+                        if k in item}
+            if isinstance(item.get("id"), str) and isinstance(item.get("download_url"), str) and item["download_url"]:
+                key = (selector, mid, item["id"])
+                self.locators[key] = item["download_url"]
+                self.locators.move_to_end(key)
+                if len(self.locators) > 600:
+                    self.locators.popitem(last=False)
+                metadata["had_locator"] = True
+            data["recording_files"].append(metadata)
+        self.store.listed(self.account_id, selector, first, last, mid, data)
+        return True
+
+    def process_listed(self, selector, meeting):
+        self.detail_denial = None
+        files = meeting["recording_files"]
+        count = meeting.get("recording_count")
+        indexed, duplicates = self.index_files(files)
+        need_detail = meeting.get("incomplete_file_list") or duplicates or type(count) is not int or count != len(files)
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            if item.pop("had_locator", False):
+                item["download_url"] = self.locators.pop((selector, meeting["uuid"], item["id"]), None)
+            if str(item.get("file_type", "")).upper() == "M4A" and item.get("status") == "completed":
+                need_detail |= not item.get("download_url") or not item.get("file_size")
+        complete = not duplicates
+        if need_detail:
+            try:
+                detail = self.remote.meeting_recordings(meeting["uuid"])
+                if not isinstance(detail, dict) or detail.get("uuid") != meeting["uuid"]:
+                    raise ZoomAPIError("Zoom omitted the requested recording occurrence.")
+                self.recording_host(selector, detail, self.recording_host(selector, meeting))
+                expanded, detail_complete = self.file_inventory(detail)
+                complete = detail_complete
+                expected = detail.get("recording_count", count)
+                if ((expected is not None and (type(expected) is not int or expected != len(expanded)))
+                        or type(count) is int and count > len(expanded)):
+                    complete = False
+                # A detail read can change as Zoom processes another segment. Retain
+                # every stable listing identity even if its detail temporarily vanished.
+                refreshed, detail_duplicates = self.index_files(expanded)
+                complete = complete and not detail_duplicates
+                for fid, original in indexed.items():
+                    updated = refreshed.get(fid)
+                    if updated is None:
+                        expanded.append(original)
+                        complete = False
+                    elif original.get("_size_conflict") or self.sizes_disagree(original, updated):
+                        updated["_size_conflict"] = True
+                        complete = False
+                meeting["recording_files"] = expanded
+                if not complete:
+                    self.problem("INVENTORY_CHANGED", "Recording detail changed during discovery. Retrying the interval.",
+                                 meeting=meeting["uuid"])
+            except ZoomRateLimitError:
+                raise
+            except Exception as exc:
+                self.problem("RECORDING_DETAIL", safe_reason(exc), meeting=meeting["uuid"])
+                if getattr(exc, "status_code", None) in (401, 403, 404, 410):
+                    self.detail_denial = (f"Recording detail for {meeting['uuid']} is unavailable. "
+                                          "Check whether source access or retention has expired.")
+                complete = False
+        return self.meeting(selector, meeting) and complete
+
+    @staticmethod
+    def sizes_disagree(first, second):
+        a, b = first.get("file_size"), second.get("file_size")
+        return type(a) is int and type(b) is int and a > 0 and b > 0 and a != b
+
+    def index_files(self, files):
+        indexed = {}
+        duplicate = False
+        for item in files:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            if item["id"] in indexed:
+                duplicate = True
+                previous = indexed[item["id"]]
+                if self.sizes_disagree(previous, item):
+                    previous["_size_conflict"] = item["_size_conflict"] = True
+            else:
+                indexed[item["id"]] = item
+        return indexed, duplicate
+
     def meeting(self, selector, meeting, only=None, expected_host=None):
-        if not isinstance(meeting, dict) or not isinstance(meeting.get("recording_files"), list):
-            self.problem("MEETING_SCHEMA", "Meeting omitted its recording-file list.")
+        if not isinstance(meeting, dict):
+            self.problem("MEETING_SCHEMA", "Zoom returned an invalid meeting.")
             self.increment("action_required")
             return False
         try:
             mid = identifier(meeting.get("uuid"))
             canonical = self.recording_host(selector, meeting, expected_host)
-            meeting_day = utc_day(meeting.get("start_time"))
+            meeting_start = utc_instant(meeting.get("start_time"))
+            meeting_day = meeting_start.date()
         except (ValueError, ZoomAPIError) as exc:
             self.problem(
                 "MEETING_SCHEMA",
@@ -416,9 +669,11 @@ class AccountRun:
         if expected_host is None:
             self.listed_hosts[selector] = canonical
             self.store.remember_host(self.account_id, selector, canonical)
-        valid = True
+        files, valid = self.file_inventory(meeting)
+        if not valid:
+            self.problem("MEETING_SCHEMA", "Meeting omitted a valid recording-file list.", meeting=mid)
         metadata = []
-        for item in meeting["recording_files"]:
+        for item in files:
             if not isinstance(item, dict) or not isinstance(item.get("file_type"), str):
                 self.problem("FILE_SCHEMA", "A file omitted its recording type.", meeting=mid)
                 self.increment("action_required")
@@ -430,7 +685,8 @@ class AccountRun:
                 continue
             try:
                 fid = identifier(item.get("id"))
-                segment = utc_day(item.get("recording_start") or meeting.get("start_time"))
+                segment_start = utc_instant(item["recording_start"]) if item.get("recording_start") else None
+                segment = (segment_start or meeting_start).date()
                 size = item.get("file_size")
                 if size is not None and (type(size) is not int or size < 0):
                     raise ValueError()
@@ -445,12 +701,32 @@ class AccountRun:
                 continue
             metadata.append(item)
             identity = (self.account_id, canonical, mid, fid)
-            if identity in self.seen or only is not None and fid not in only:
+            if only is not None and fid not in only:
                 continue
-            self.seen.add(identity)
-            self.store.discovered(identity, meeting_day, segment, self.job_id)
-            self.increment("recordings_discovered")
-            self.file(identity, segment, meeting.get("topic"), item)
+            ready = item.get("status") == "completed" and bool(item.get("download_url"))
+            if identity in self.seen:
+                if identity in self.conflicts:
+                    continue
+                previous_size, previous_ready, counter, previous_host = self.seen[identity]
+                conflict = item.get("_size_conflict") or size and previous_size and size != previous_size
+                improved = (counter in ("awaiting_availability", "retry_required") and ready
+                            and (not previous_ready or size and not previous_size))
+                if not conflict and not improved:
+                    continue
+                self.report[counter] -= 1
+                previous_host[counter] -= 1
+                if previous_host is not self.host:
+                    self.finish_host(previous_host)
+                if conflict:
+                    self.conflicting_size(identity)
+                    valid = False
+                    continue
+            else:
+                self.increment("recordings_discovered")
+            self.store.discovered(identity, meeting_day, segment, self.job_id,
+                                  meeting_start.isoformat(), segment_start.isoformat() if segment_start else None)
+            counter = self.file(identity, segment, meeting.get("topic"), item)
+            self.seen[identity] = (size, ready, counter, self.host)
             if self.settings.get("collect_participants") and self.service._stats:
                 if meeting_day >= self.today - timedelta(
                     days=self.settings.get("participant_retention_days", 30)
@@ -458,12 +734,15 @@ class AccountRun:
                     self.attendance.add(mid)
         if self.service._stats and metadata:
             self.service._stats.record_meeting_data(
-                {**meeting, "recording_files": metadata}, self.account_id
+                {**meeting, "start_time":meeting_start.isoformat(), "recording_files": metadata}, self.account_id
             )
         return valid
 
     def file(self, identity, segment, topic, item):
         _, host, mid, fid = identity
+        if item.get("_size_conflict"):
+            self.conflicting_size(identity)
+            return "retry_required"
         if not item.get("download_url") or item.get("status") != "completed":
             self.store.outcome(
                 identity,
@@ -473,10 +752,10 @@ class AccountRun:
                 now_utc().timestamp() + 900,
             )
             self.increment("awaiting_availability")
-            return
+            return "awaiting_availability"
         self.operation(f"Archiving a recording for {host}")
         original_url = item["download_url"]
-        expected_size = item.get("file_size")
+        expected_size = item.get("file_size") or None
 
         def download(stage):
             try:
@@ -488,13 +767,19 @@ class AccountRun:
                     raise
                 refreshed = self.remote.meeting_recordings(mid)
                 self.recording_host(self.host["host"], refreshed, host)
-                for candidate in refreshed["recording_files"]:
+                refreshed_files, _ = self.file_inventory(refreshed)
+                self.index_files(refreshed_files)
+                for candidate in refreshed_files:
                     if (
                         isinstance(candidate, dict)
                         and candidate.get("id") == fid
+                        and str(candidate.get("file_type","")).upper() == "M4A"
                         and candidate.get("status") == "completed"
                         and candidate.get("download_url")
                     ):
+                        if candidate.get("_size_conflict") or (expected_size and candidate.get("file_size")
+                                                              and expected_size != candidate["file_size"]):
+                            raise SourceSizeConflict("The expected source size changed during locator refresh.")
                         return self.remote.download_recording(
                             candidate["download_url"], str(stage), expected_size
                         )
@@ -524,6 +809,9 @@ class AccountRun:
             )
             self.increment("retry_required")
             raise
+        except SourceSizeConflict:
+            self.conflicting_size(identity)
+            return "retry_required"
         except Exception as exc:
             message = safe_reason(exc)
             action = getattr(exc, "status_code", None) in (401, 403, 404, 410)
@@ -544,11 +832,20 @@ class AccountRun:
                 meeting=mid,
                 file=fid,
             )
+            return "action_required" if action else "retry_required"
         else:
             self.store.outcome(identity, self.job_id, "verified", attempt=outcome == "downloaded")
-            self.increment(
-                "recordings_downloaded" if outcome == "downloaded" else "recordings_skipped"
-            )
+            counter = "recordings_downloaded" if outcome == "downloaded" else "recordings_skipped"
+            self.increment(counter)
+            return counter
+
+    def conflicting_size(self, identity):
+        self.conflicts.add(identity)
+        self.service.archive.invalidate_evidence(*identity)
+        reason = "Zoom returned conflicting byte counts for this file. Retained bytes need independent validation."
+        self.store.outcome(identity, self.job_id, "integrity_review", reason, now_utc().timestamp() + 900, True)
+        self.increment("retry_required")
+        self.problem("SOURCE_METADATA_CONFLICT", reason, meeting=identity[2], file=identity[3])
 
     def root_name(self):
         return os.path.normcase(str(Path(self.root).absolute()))
@@ -565,9 +862,16 @@ class AccountRun:
                     by_meeting.setdefault(mid, set()).add(fid)
             for mid, files in by_meeting.items():
                 action = False
+                detail_complete = False
                 try:
                     meeting = self.remote.meeting_recordings(mid)
-                    self.meeting(selector, meeting, files, expected_host=canonical)
+                    count = meeting.get("recording_count")
+                    detail_files, _ = self.file_inventory(meeting)
+                    _, duplicates = self.index_files(detail_files)
+                    detail_complete = self.meeting(selector, meeting, files, expected_host=canonical)
+                    if duplicates or count is not None and (type(count) is not int or count != len(detail_files)):
+                        detail_complete = False
+                        self.problem("RETRY_DISCOVERY", "Recording detail has an inconsistent file count.", meeting=mid)
                 except ZoomRateLimitError:
                     raise
                 except Exception as exc:
@@ -576,7 +880,10 @@ class AccountRun:
                 for fid in files:
                     identity = (self.account_id, canonical, mid, fid)
                     if identity not in self.seen:
-                        self.increment("action_required" if action else "retry_required")
+                        requires_action = action
+                        if detail_complete:
+                            requires_action = self.store.missing(identity, self.job_id, now_utc().timestamp())
+                        self.increment("action_required" if requires_action else "retry_required")
                         if action:
                             self.store.outcome(
                                 identity,

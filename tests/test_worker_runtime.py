@@ -160,6 +160,7 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(attached.read_bytes(), b"keep these bytes")
 
     def test_busy_clock_dispatches_once_after_manual_completion(self):
+        self.worker.ledger.clock(enabled=1)
         self.worker.run_now()
         self.assertTrue(self.worker.entered.wait(2))
         due = datetime(2025, 1, 1, 23, 59, tzinfo=timezone.utc)

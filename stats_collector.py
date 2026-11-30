@@ -38,11 +38,13 @@ class StatsCollector:
             self._account_id, meeting_id
         ):
             return 0
+        if not self._stats.may_collect_participants(self._account_id, meeting_id):
+            return 0
         participants = self._client.get_meeting_participants(meeting_id)
-        self._stats.record_participants(
+        recorded = self._stats.record_participants(
             meeting_id, participants, account_id=self._account_id
         )
-        return len(participants)
+        return 0 if recorded is False else len(participants)
 
     def collect_participants_for_meetings(self, meeting_ids: list[str]) -> int:
         """Collect participants for multiple meetings.

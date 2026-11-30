@@ -130,6 +130,7 @@ class WorkerTests(unittest.TestCase):
             "uuid": "meeting-" + ident,
             "start_time": day + "T23:00:00Z",
             "topic": "Test",
+            "recording_count": 1,
             "recording_files": [
                 {
                     "id": ident,
@@ -296,6 +297,7 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(self.client.authenticate.call_count, 1)
 
     def test_background_retry_respects_minimum_delay_and_selected_roster(self):
+        self.service.ledger.clock(enabled=1)
         self.account["host_ids"] = ["alpha"]
         missing = self.record("pending", status="processing")
         self.client.iter_recordings.side_effect = lambda *args: iter([missing])
