@@ -1,18 +1,21 @@
 [Unit]
 Description=Zoom Recording Archival Service
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=zoom-archival
 WorkingDirectory=/opt/zoom-capture
-ExecStart=/opt/zoom-capture/venv/bin/python app.py
-Restart=always
+StateDirectory=zoom-capture
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/zoom-capture/venv/bin/python /opt/zoom-capture/service.py --state-dir /var/lib/zoom-capture serve
+Restart=on-failure
 RestartSec=10
-# Generate with: python -c "import secrets; print(secrets.token_hex(32))"
-Environment=FLASK_SECRET_KEY=<GENERATE_AND_PASTE_A_64_CHAR_HEX_SECRET>
-# Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-Environment=ZOOM_CAPTURE_ENCRYPTION_KEY=<GENERATE_AND_PASTE_A_FERNET_KEY>
+TimeoutStopSec=300
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

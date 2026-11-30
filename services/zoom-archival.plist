@@ -2,31 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.zoomcapture.archival</string>
+    <key>Label</key><string>com.zoomcapture.archival</string>
+    <key>UserName</key><string>zoom-archival</string>
+    <key>Umask</key><integer>63</integer>
     <key>ProgramArguments</key>
     <array>
         <string>/opt/zoom-capture/venv/bin/python</string>
-        <string>/opt/zoom-capture/app.py</string>
+        <string>/opt/zoom-capture/service.py</string>
+        <string>--state-dir</string><string>/var/lib/zoom-capture</string><string>serve</string>
     </array>
-    <key>WorkingDirectory</key>
-    <string>/opt/zoom-capture</string>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>/var/log/zoom-capture/stdout.log</string>
-    <key>StandardErrorPath</key>
-    <string>/var/log/zoom-capture/stderr.log</string>
+    <key>WorkingDirectory</key><string>/opt/zoom-capture</string>
     <key>EnvironmentVariables</key>
-    <dict>
-        <!-- Generate with: python -c "import secrets; print(secrets.token_hex(32))" -->
-        <key>FLASK_SECRET_KEY</key>
-        <string>GENERATE_AND_PASTE_A_64_CHAR_HEX_SECRET</string>
-        <!-- Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())" -->
-        <key>ZOOM_CAPTURE_ENCRYPTION_KEY</key>
-        <string>GENERATE_AND_PASTE_A_FERNET_KEY</string>
-    </dict>
+    <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key><string>/var/log/zoom-capture/stdout.log</string>
+    <key>StandardErrorPath</key><string>/var/log/zoom-capture/stderr.log</string>
 </dict>
 </plist>
