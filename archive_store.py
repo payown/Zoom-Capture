@@ -31,6 +31,11 @@ CREATE INDEX IF NOT EXISTS archive_identity ON archive_objects(object_key, statu
 CREATE TABLE IF NOT EXISTS archive_inventory (
     root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(root,path));
 CREATE INDEX IF NOT EXISTS archive_sizes ON archive_inventory(root,size);
+CREATE TABLE IF NOT EXISTS archive_verified (
+    root TEXT NOT NULL, object_key TEXT NOT NULL, destination TEXT NOT NULL, size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL, PRIMARY KEY(root,object_key));
+CREATE INDEX IF NOT EXISTS archive_verified_hash ON archive_verified(root,sha256);
+CREATE TABLE IF NOT EXISTS archive_schema (version INTEGER PRIMARY KEY);
 """
 
 
@@ -39,6 +44,10 @@ class ArchiveStore:
         self.db_path = Path(db_path).absolute()
         with self._db() as conn:
             conn.executescript(SCHEMA)
+            if conn.execute("INSERT OR IGNORE INTO archive_schema VALUES(1)").rowcount:
+                conn.execute("""INSERT OR IGNORE INTO archive_verified
+                    SELECT root,object_key,destination,size,sha256 FROM archive_objects
+                    WHERE status='verified' AND sha256 IS NOT NULL""")
 
     @contextmanager
     def _db(self):
@@ -103,8 +112,15 @@ class ArchiveStore:
             self._update(root, row["object_key"], stage=None)
 
     def _complete(self, root, row, dest):
-        self._update(root, row["object_key"], status="verified", error=None, retry_at=None,
-                     last_verified=time.time(), destination=str(dest.relative_to(root)))
+        with self._db() as conn:
+            key = (row["root"], row["object_key"])
+            conn.execute("""UPDATE archive_objects SET status='verified',error=NULL,retry_at=NULL,
+                last_verified=?,destination=? WHERE root=? AND object_key=?""",
+                (time.time(), str(dest.relative_to(root)), *key))
+            conn.execute("""INSERT INTO archive_verified(root,object_key,destination,size,sha256)
+                SELECT root,object_key,destination,size,sha256 FROM archive_objects WHERE root=? AND object_key=?
+                ON CONFLICT(root,object_key) DO UPDATE SET destination=excluded.destination,
+                size=excluded.size,sha256=excluded.sha256""", key)
         self._boundary("verified")
         self._clear_stage(root, row)
 
@@ -114,6 +130,13 @@ class ArchiveStore:
                     path.stat().st_size == row["size"] and checksum(path) == row["sha256"])
 
     def _publish(self, root, row):
+        try:
+            return self._publish_validated(root, row)
+        except OSError as exc:
+            self._update(root, row["object_key"], retry_at=time.time() + 60, error=type(exc).__name__)
+            raise
+
+    def _publish_validated(self, root, row):
         stage = self._stage(root, row)
         dest = checked_path(root, row["destination"])
         if os.name == "nt" and stage is not None and not stage.exists() and self._matches(dest, row):
@@ -157,36 +180,40 @@ class ArchiveStore:
         elif row["stage"]:
             self._clear_stage(root, row)
             self._update(root, key, status="retry", retry_at=0, error="Transfer interrupted")
-        if row["sha256"]:
-            moved = self._find_moved(root, row)
-            if moved:
-                self._complete(root, row, moved)
-                return moved
+        if row["last_verified"] is not None:
+            return self._find_moved(root, row)
 
     def _find_moved(self, root, row):
         # Verified identity + unambiguous content. Never choose another object's file.
         with self._db() as conn:
-            others = conn.execute("""SELECT 1 FROM archive_objects WHERE root=? AND sha256=?
-                AND object_key<>? LIMIT 1""", (row["root"], row["sha256"], row["object_key"])).fetchone()
-            if others:
+            verified = conn.execute("SELECT size,sha256 FROM archive_verified WHERE root=? AND object_key=?",
+                                    (row["root"], row["object_key"])).fetchone()
+            if not verified:
+                return None
+            other = conn.execute("""SELECT 1 FROM archive_verified WHERE root=? AND sha256=?
+                AND object_key<>? LIMIT 1""", (row["root"], verified["sha256"], row["object_key"])).fetchone()
+            if other:
                 return None
             candidates = conn.execute("""SELECT i.path FROM archive_inventory i
                 WHERE i.root=? AND i.size=? AND NOT EXISTS (SELECT 1 FROM archive_objects a
                 WHERE a.root=i.root AND a.destination=i.path AND a.object_key<>?)""",
-                (row["root"], row["size"], row["object_key"])).fetchall()
+                (row["root"], verified["size"], row["object_key"])).fetchall()
         match = None
         for candidate in candidates:
             path = checked_path(root, candidate[0])
-            if self._matches(path, row):
+            if self._matches(path, verified):
                 if match:
                     return None
                 match = path
+        if match:
+            self._update(root, row["object_key"], size=verified["size"], sha256=verified["sha256"])
+            self._complete(root, row, match)
         return match
 
     def _previous_root_copy(self, root, row):
         with self._db() as conn:
-            copies = conn.execute("""SELECT destination,size,sha256 FROM archive_objects
-                WHERE object_key=? AND root<>? AND status='verified'
+            copies = conn.execute("""SELECT destination,size,sha256 FROM archive_verified
+                WHERE object_key=? AND root<>?
                 AND destination NOT IN (SELECT destination FROM archive_objects WHERE root=?
                 AND destination IS NOT NULL AND object_key<>?)""",
                 (row["object_key"], row["root"], row["root"], row["object_key"])).fetchall()
@@ -253,8 +280,12 @@ class ArchiveStore:
                              stage_inode=str(stage.stat().st_ino))
             except Exception as exc:
                 # Only this randomly named stage is disposable. Never unlink the destination.
-                self._clear_stage(root, self._row(root, key))
-                self._update(root, key, status="retry", retry_at=time.time() + 60,
+                if isinstance(exc, FileExistsError):
+                    self._update(root, key, stage=None)
+                else:
+                    self._clear_stage(root, self._row(root, key))
+                delay = max(60, getattr(exc, "retry_after", 0))
+                self._update(root, key, status="retry", retry_at=time.time() + delay,
                              error=type(exc).__name__)
                 raise
             self._boundary("validated")
@@ -303,6 +334,14 @@ class ArchiveStore:
             return [dict(row) for row in conn.execute("""SELECT account_id,host_id,meeting_id,file_id,
                 recorded_date,topic,destination,status,size,last_verified,error,legacy_note,attempts,retry_at
                 FROM archive_objects WHERE root=? ORDER BY recorded_date DESC,object_key LIMIT ? OFFSET ?""",
+                (self._root_name(archive_root), min(max(1, limit), 200), max(0, offset)))]
+
+    def list_legacy(self, archive_root, limit=50, offset=0):
+        with self._db() as conn:
+            return [dict(row) for row in conn.execute("""SELECT path,size FROM archive_inventory i
+                WHERE root=? AND NOT EXISTS (SELECT 1 FROM archive_objects a
+                WHERE a.root=i.root AND a.destination=i.path AND a.status='verified')
+                ORDER BY path LIMIT ? OFFSET ?""",
                 (self._root_name(archive_root), min(max(1, limit), 200), max(0, offset)))]
 
     def scan(self, archive_root):
