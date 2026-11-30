@@ -1,171 +1,149 @@
-"""File operations, validation, and organization for Zoom recordings."""
-
-import logging
+"""Confinement, portable archive names and validation of staged Zoom audio."""
+import hashlib
 import os
 import re
+import stat
+import subprocess
+import unicodedata
 from datetime import date
 from pathlib import Path
-from typing import Optional
-
-from mutagen.mp4 import MP4
-from mutagen import MutagenError
-
-logger = logging.getLogger(__name__)
 
 
-class FileValidationError(Exception):
-    """Raised when a downloaded file fails validation."""
-    pass
+class FileValidationError(ValueError):
+    """The candidate does not contain a complete, decodable audio track."""
+
+
+class ArchivePathError(OSError):
+    """The configured storage or a path component is unsafe or unavailable."""
+
+
+def is_alias(path):
+    try:
+        mode = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(mode.st_mode) or bool(
+        getattr(mode, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def checked_path(root, relative):
+    """Reject link/junction traversal in the service-owned archive tree."""
+    rel = Path(relative)
+    if rel.is_absolute() or rel.anchor or ".." in rel.parts:
+        raise ArchivePathError("Invalid archive path in state")
+    path = root
+    for part in rel.parts:
+        path = path / part
+        if is_alias(path):
+            raise ArchivePathError("A link or junction blocks this archive path")
+    return path
+
+
+def checksum(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def sync_directory(directory):
+    # Windows lacks directory fsync. Recovery verifies the bytes after restart.
+    if os.name == "posix":
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 class FileManager:
-    """Handles file organization, validation, and cleanup for recordings."""
-
-    def __init__(self, base_archive_path: str):
+    def __init__(self, base_archive_path):
         self._base_path = Path(base_archive_path)
 
-    def ensure_directory(self, recording_date: date,
-                         account_name: str) -> Path:
-        """Create and return the target directory: <base>/<YYYYMMDD>/<account_name>/."""
-        date_str = recording_date.strftime("%Y%m%d")
-        target = self._base_path / date_str / account_name
-        target.mkdir(parents=True, exist_ok=True)
+    @staticmethod
+    def sanitize_filename(name: str, max_length: int = 170) -> str:
+        value = unicodedata.normalize("NFC", str(name or ""))
+        value = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", value)
+        value = "".join(c for c in value if unicodedata.category(c) != "Cf")
+        value = re.sub(r"[_\s]+", "_", value).strip("_. ")
+        value = value.encode("utf-8")[:max_length].decode("utf-8", "ignore").rstrip(". ")
+        if not value:
+            return "recording"
+        if re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)",
+                        value.split(".")[0]):
+            return "_" + value
+        return value
+
+    def ensure_directory(self, recording_date: date, account_name: str) -> Path:
+        root = self._base_path
+        if is_alias(root) or not root.is_dir():
+            raise ArchivePathError("Configured archive directory is unavailable or is a link")
+        target = root
+        for part in (recording_date.strftime("%Y%m%d"), self.sanitize_filename(account_name, 80)):
+            parent = target
+            target = checked_path(root, (target / part).relative_to(root))
+            if not target.exists():
+                target.mkdir(mode=0o700, exist_ok=True)
+                sync_directory(parent)
+            if not target.is_dir() or target.stat().st_dev != root.stat().st_dev:
+                raise ArchivePathError("Archive directory crosses a storage boundary")
         return target
 
-    @staticmethod
-    def sanitize_filename(name: str, max_length: int = 200) -> str:
-        """Remove characters illegal in Windows and Unix filenames.
+    def build_filename(self, recording_date: date, meeting_topic: str) -> str:
+        return f"{recording_date:%Y%m%d}{self.sanitize_filename(meeting_topic)}.m4a"
 
-        Strips: < > : " / \\ | ? *
-        Collapses multiple spaces/underscores.
-        Truncates to max_length.
-        """
-        # Replace illegal characters with underscores
-        sanitized = re.sub(r'[<>:"/\\|?*]', '_', name)
-        # Replace control characters
-        sanitized = re.sub(r'[\x00-\x1f\x7f]', '', sanitized)
-        # Collapse multiple underscores/spaces
-        sanitized = re.sub(r'[_\s]+', '_', sanitized)
-        # Strip leading/trailing underscores and spaces
-        sanitized = sanitized.strip('_ ')
-        # Truncate
-        if len(sanitized) > max_length:
-            sanitized = sanitized[:max_length]
-        # Fallback if empty
-        return sanitized or "recording"
-
-    def build_filename(self, recording_date: date,
-                       meeting_topic: str) -> str:
-        """Build filename: <YYYYMMDD><SanitizedTopic>.m4a."""
-        date_str = recording_date.strftime("%Y%m%d")
-        safe_topic = self.sanitize_filename(meeting_topic)
-        return f"{date_str}{safe_topic}.m4a"
-
-    def get_target_path(self, recording_date: date, account_name: str,
-                        meeting_topic: str) -> Path:
-        """Build the full target file path, creating directories as needed."""
-        target_dir = self.ensure_directory(recording_date, account_name)
-        filename = self.build_filename(recording_date, meeting_topic)
-        return target_dir / filename
-
-    def file_exists_with_size(self, file_path: Path,
-                              expected_size: Optional[int] = None) -> bool:
-        """Check if file exists and optionally matches expected size."""
-        if not file_path.exists():
-            return False
-        if expected_size is not None:
-            return file_path.stat().st_size == expected_size
-        return True
+    def get_target_path(self, recording_date: date, account_name: str, meeting_topic: str) -> Path:
+        return self.ensure_directory(recording_date, account_name) / self.build_filename(
+            recording_date, meeting_topic)
 
     def validate_m4a(self, file_path: Path) -> bool:
-        """Validate an M4A file using mutagen.
-
-        Checks: file exists, size > 0, mutagen can parse it.
-        Raises FileValidationError with details if invalid.
-        """
+        """Check complete outer boxes, then decode the audio track through EOF."""
         path = Path(file_path)
-        if not path.exists():
-            raise FileValidationError(f"File does not exist: {path}")
-
         size = path.stat().st_size
-        if size == 0:
-            raise FileValidationError(f"File is empty: {path}")
-
+        media = False
+        with path.open("rb") as stream:
+            while stream.tell() < size:
+                start = stream.tell()
+                header = stream.read(8)
+                if len(header) != 8:
+                    raise FileValidationError("Incomplete media box header")
+                length = int.from_bytes(header[:4], "big")
+                if length == 1:
+                    extended = stream.read(8)
+                    if len(extended) != 8:
+                        raise FileValidationError("Incomplete extended media box header")
+                    length = int.from_bytes(extended, "big")
+                elif length == 0:
+                    length = size - start
+                header_size = stream.tell() - start
+                if length < header_size or start + length > size:
+                    raise FileValidationError("Incomplete media container")
+                if header[4:] == b"mdat" and length > header_size:
+                    media = True
+                stream.seek(start + length)
+        if not media:
+            raise FileValidationError("Audio media data is missing")
         try:
-            MP4(str(path))
-        except MutagenError as e:
-            raise FileValidationError(
-                f"Invalid M4A file ({size} bytes): {path} - {e}"
-            ) from e
-
+            result = subprocess.run(
+                ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+                 "-protocol_whitelist", "file", "-enable_drefs", "0", "-f", "mov", "-i", str(path),
+                 "-map", "0:a:0", "-vn", "-sn", "-dn", "-progress", "pipe:1",
+                 "-nostats", "-f", "null", "-"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=21600, check=False)
+        except FileNotFoundError:
+            raise ArchivePathError("Install FFmpeg to validate staged recordings") from None
+        except subprocess.TimeoutExpired:
+            raise FileValidationError("Audio decoding timed out") from None
+        if result.returncode or not any(int(t) > 0 for t in re.findall(
+                rb"(?m)^out_time_us=(-?\d+)", result.stdout)):
+            raise FileValidationError("Audio track is missing, damaged, or has no decodable samples")
         return True
-
-    def validate_file_size(self, file_path: Path,
-                           expected_size: int) -> bool:
-        """Check if file size matches expected size from API.
-
-        Raises FileValidationError on mismatch.
-        """
-        actual_size = Path(file_path).stat().st_size
-        if actual_size != expected_size:
-            raise FileValidationError(
-                f"Size mismatch for {file_path}: "
-                f"expected {expected_size}, got {actual_size}"
-            )
-        return True
-
-    def delete_file(self, file_path: Path) -> None:
-        """Delete a file, logging the action."""
-        try:
-            Path(file_path).unlink(missing_ok=True)
-            logger.info("Deleted file: %s", file_path)
-        except OSError as e:
-            logger.error("Failed to delete %s: %s", file_path, e)
-
-    def get_archive_stats(self) -> dict:
-        """Walk the base archive path and return summary statistics."""
-        total_files = 0
-        total_size = 0
-        dates = []
-
-        if not self._base_path.exists():
-            return {
-                "total_files": 0,
-                "total_size_bytes": 0,
-                "total_size_human": "0 B",
-                "date_folders": 0,
-                "oldest_date": None,
-                "newest_date": None,
-            }
-
-        for item in self._base_path.iterdir():
-            if item.is_dir() and re.match(r'^\d{8}$', item.name):
-                dates.append(item.name)
-                for root, _dirs, files in os.walk(item):
-                    for f in files:
-                        if f.lower().endswith('.m4a'):
-                            total_files += 1
-                            total_size += (Path(root) / f).stat().st_size
-
-        dates.sort()
-        return {
-            "total_files": total_files,
-            "total_size_bytes": total_size,
-            "total_size_human": self.human_readable_size(total_size),
-            "date_folders": len(dates),
-            "oldest_date": dates[0] if dates else None,
-            "newest_date": dates[-1] if dates else None,
-        }
 
     @staticmethod
     def human_readable_size(size_bytes: int) -> str:
-        """Convert bytes to human-readable string."""
-        if size_bytes == 0:
+        if not size_bytes:
             return "0 B"
-        units = ["B", "KB", "MB", "GB", "TB"]
-        i = 0
-        size = float(size_bytes)
-        while size >= 1024 and i < len(units) - 1:
-            size /= 1024
-            i += 1
-        return f"{size:.1f} {units[i]}"
+        amount = float(size_bytes)
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if amount < 1024 or unit == "TB":
+                return f"{amount:.1f} {unit}"
+            amount /= 1024

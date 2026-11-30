@@ -14,7 +14,8 @@ from apscheduler.triggers.cron import CronTrigger
 
 from config_manager import ConfigManager
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
-from file_manager import FileManager, FileValidationError
+from archive_store import ArchiveStore
+from file_manager import FileValidationError
 from stats_manager import StatsManager
 from stats_collector import StatsCollector
 
@@ -180,9 +181,6 @@ class SchedulerService:
             self._status["is_running"] = True
             self._status["current_operation"] = "starting"
 
-        # Session-level set of downloaded recording IDs (for co-hosted dedup)
-        session_downloaded_ids: set[str] = set()
-
         try:
             settings = self._config.get_settings()
             base_path = settings.get("base_archive_path", "")
@@ -206,7 +204,9 @@ class SchedulerService:
             else:
                 date_ranges = [(target_date, target_date)]
 
-            file_mgr = FileManager(base_path)
+            db_path = (self._stats._db_path if self._stats else
+                       self._config._config_path.with_name('zoom_capture.db'))
+            archive = ArchiveStore(db_path)
 
             # Get accounts to process (use get_accounts() to decrypt secrets)
             accounts = self._config.get_accounts()
@@ -274,9 +274,10 @@ class SchedulerService:
                                         "recording_id": rec_file.get("id", ""),
                                         "meeting_id": mid,
                                         "meeting_topic": topic,
-                                        "recording_start": rec_start,
+                                        "recording_start": rec_file.get("recording_start") or rec_start,
+                                        "host_id": meeting.get("host_id") or acct_id,
                                         "download_url": rec_file.get("download_url", ""),
-                                        "file_size": rec_file.get("file_size", 0),
+                                        "file_size": rec_file.get("file_size"),
                                         "file_type": "M4A",
                                     })
 
@@ -320,112 +321,28 @@ class SchedulerService:
                         result.accounts_processed += 1
                         continue
 
-                    # Download each recording
                     for rec in all_audio_files:
-                        rec_id = rec["recording_id"]
-
-                        # Skip if already downloaded this session (co-hosted dedup)
-                        if rec_id in session_downloaded_ids:
-                            logger.info("Skipping duplicate recording %s", rec_id)
-                            result.recordings_skipped += 1
-                            continue
-
-                        # Skip if already downloaded previously
-                        already_downloaded = (
-                            self._stats.is_recording_downloaded(rec_id)
-                            if self._stats
-                            else self._config.is_recording_downloaded(rec_id)
-                        )
-                        if already_downloaded:
-                            logger.info("Skipping already-downloaded recording %s",
-                                        rec_id)
-                            result.recordings_skipped += 1
-                            session_downloaded_ids.add(rec_id)
-                            continue
-
+                        rec_date = self._parse_recording_date(rec.get("recording_start"), target_date)
                         with self._status_lock:
-                            self._status["current_operation"] = (
-                                f"downloading: {sanitize_topic(rec['meeting_topic'])}"
-                            )
-
-                        # Determine recording date for file organization
-                        rec_date = self._parse_recording_date(
-                            rec.get("recording_start"), target_date
-                        )
-
-                        target_path = file_mgr.get_target_path(
-                            rec_date, acct_name, rec["meeting_topic"]
-                        )
-
-                        # Check if file already exists with matching size
-                        if file_mgr.file_exists_with_size(target_path,
-                                                          rec.get("file_size")):
-                            logger.info("File already exists: %s", target_path)
-                            session_downloaded_ids.add(rec_id)
-                            result.recordings_skipped += 1
-                            continue
-
-                        # Download with retries
-                        downloaded = False
-                        for attempt in range(MAX_DOWNLOAD_RETRIES):
-                            try:
-                                client.download_recording(
-                                    rec["download_url"],
-                                    str(target_path),
-                                    rec.get("file_size"),
-                                )
-
-                                # Validate M4A
-                                try:
-                                    file_mgr.validate_m4a(target_path)
-                                except FileValidationError as ve:
-                                    logger.error(
-                                        "Validation failed for %s: %s",
-                                        target_path, ve,
-                                    )
-                                    file_mgr.delete_file(target_path)
-                                    result.errors.append({
-                                        "account": acct_name,
-                                        "meeting": rec["meeting_topic"],
-                                        "error": str(ve),
-                                        "type": "VALIDATION_FAILURE",
-                                    })
-                                    # Don't retry validation failures
-                                    break
-
-                                # Success — track in stats DB if available, else config
-                                if self._stats:
-                                    self._stats.record_download(rec_id, str(target_path))
-                                else:
-                                    self._config.mark_recording_downloaded(
-                                        rec_id, acct_id, str(target_path)
-                                    )
-                                session_downloaded_ids.add(rec_id)
+                            self._status["current_operation"] = "Archiving recording"
+                        try:
+                            outcome, path = archive.capture(
+                                acct_id, rec["host_id"], str(rec["meeting_id"]), rec["recording_id"],
+                                base_path, acct_name, rec_date, rec["meeting_topic"], rec["file_size"],
+                                lambda stage: client.download_recording(
+                                    rec["download_url"], stage, rec["file_size"]))
+                            if outcome == "verified":
+                                result.recordings_skipped += 1
+                            else:
                                 result.recordings_downloaded += 1
-                                downloaded = True
-                                break
-
-                            except (ZoomAPIError, OSError) as e:
-                                logger.warning(
-                                    "Download attempt %d/%d failed for %s: %s",
-                                    attempt + 1, MAX_DOWNLOAD_RETRIES,
-                                    rec["meeting_topic"], e,
-                                )
-                                # Clean up partial file
-                                file_mgr.delete_file(target_path)
-                                if attempt < MAX_DOWNLOAD_RETRIES - 1:
-                                    time.sleep(RETRY_WAIT_SECONDS)
-
-                        if not downloaded and not any(
-                            err.get("type") == "VALIDATION_FAILURE"
-                            and err.get("meeting") == rec["meeting_topic"]
-                            for err in result.errors
-                        ):
+                            if self._stats:
+                                self._stats.record_download(rec["recording_id"], str(path))
+                        except Exception as exc:
                             result.errors.append({
                                 "account": acct_name,
-                                "meeting": rec["meeting_topic"],
-                                "error": f"Failed after {MAX_DOWNLOAD_RETRIES} attempts",
-                                "type": "DOWNLOAD_FAILURE",
+                                "type": "VALIDATION_FAILURE" if isinstance(exc, FileValidationError)
+                                        else "DOWNLOAD_FAILURE",
+                                "error": type(exc).__name__,
                             })
 
                     result.accounts_processed += 1

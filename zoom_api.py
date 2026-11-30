@@ -4,7 +4,11 @@ import base64
 import logging
 import os
 import random
-import tempfile
+import math
+import re
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 import time
 from datetime import date
 from typing import Optional
@@ -232,60 +236,81 @@ class ZoomClient:
                      self._account_name)
         return audio_files
 
+    @staticmethod
+    def _media_host(url, *, redirect=False):
+        try:
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower()
+            valid = (parts.scheme == "https" and parts.port in (None, 443)
+                     and not parts.username and not parts.password and not parts.fragment
+                     and not any(ord(c) < 33 or c == chr(92) for c in url))
+        except ValueError:
+            valid = False
+            host = ""
+        first_party = host == "zoom.us" or host.endswith(".zoom.us")
+        cdns = {h.strip().lower() for h in os.environ.get("ZOOM_CAPTURE_MEDIA_CDN_HOSTS", "").split(",") if h.strip()}
+        if not valid or not (first_party or redirect and host in cdns):
+            raise ZoomAPIError("Recording origin is not approved; check the media redirect allowlist")
+        return host
+
     def download_recording(self, download_url: str, dest_path: str,
                            expected_size: Optional[int] = None) -> str:
-        """Stream-download a recording file to dest_path.
-
-        Writes to a temp file first, then renames for atomicity.
-        Returns final file path.
-        Raises ValueError if the download URL is not HTTPS.
-        """
-        if not download_url.startswith("https://"):
-            raise ValueError(
-                f"Refusing to download over insecure URL: "
-                f"{download_url[:60]}..."
-            )
-        dest = dest_path
-        dir_path = os.path.dirname(dest)
-        fd, tmp_path = tempfile.mkstemp(dir=dir_path, suffix=".tmp")
-
-        try:
-            token = self.authenticate()
-            with self._session.get(
-                download_url,
-                headers={"Authorization": f"Bearer {token}"},
-                stream=True,
-                timeout=300,
-            ) as response:
-                response.raise_for_status()
-                with os.fdopen(fd, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-
-            # Check file size if expected
-            actual_size = os.path.getsize(tmp_path)
-            if expected_size and actual_size != expected_size:
-                logger.warning(
-                    "Size mismatch: expected %d, got %d for %s",
-                    expected_size, actual_size, dest,
-                )
-
-            os.replace(tmp_path, dest)
-            logger.info("Downloaded: %s (%s bytes)", dest, actual_size)
-            return dest
-
-        except Exception:
-            # Clean up temp file on any failure
+        """Write an exclusive private stage. ArchiveStore alone validates and publishes it."""
+        stage = Path(dest_path)
+        if not re.fullmatch(r"\.zc-[0-9a-f]{20}-[0-9a-f]{32}\.part", stage.name):
+            raise ValueError("A private archive stage is required")
+        initial = self._media_host(download_url)
+        current = download_url
+        refresh = True
+        redirects = 0
+        send_bearer = True
+        while redirects <= 5:
+            headers = {"Accept-Encoding": "identity"}
+            if send_bearer:
+                headers["Authorization"] = f"Bearer {self.authenticate()}"
             try:
-                os.close(fd)
-            except OSError:
-                pass
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+                # Explicit auth suppresses ambient .netrc credentials on signed CDN requests.
+                with self._session.get(current, headers=headers, auth=lambda req: req,
+                                       stream=True, timeout=(30, 300), allow_redirects=False) as response:
+                    status = response.status_code
+                    if status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location")
+                        if not location:
+                            raise ZoomAPIError("Recording redirect has no destination")
+                        current = urljoin(current, location)
+                        host = self._media_host(current, redirect=True)
+                        send_bearer = send_bearer and host == initial
+                        redirects += 1
+                        continue
+                    if status == 401 and refresh and send_bearer:
+                        self._access_token = None
+                        refresh = False
+                        continue
+                    if status == 429:
+                        retry_after = response.headers.get("Retry-After", "")
+                        try:
+                            wait = max(1, int(retry_after))
+                        except (TypeError, ValueError):
+                            try:
+                                wait = max(1, math.ceil(parsedate_to_datetime(retry_after).timestamp() - time.time()))
+                            except (TypeError, ValueError, OverflowError):
+                                wait = 60
+                        error = ZoomRateLimitError(wait)
+                        error.retry_after = wait
+                        raise error
+                    if status != 200:
+                        error = ZoomAPIError(f"Recording transfer returned HTTP {status}")
+                        error.status_code = status
+                        raise error
+                    # The file object owns the descriptor from creation until context exit.
+                    with open(stage, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+                        for chunk in response.iter_content(chunk_size=64 * 1024):
+                            if chunk:
+                                output.write(chunk)
+                    return str(stage)
+            except requests.RequestException:
+                raise ZoomAPIError("Recording transfer interrupted; refresh the file locator and retry") from None
+        raise ZoomAPIError("Recording transfer exceeded the redirect limit")
 
     def get_meeting_participants(self, meeting_id: str) -> list[dict]:
         """Get participants for a past meeting.
