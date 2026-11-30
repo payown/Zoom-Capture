@@ -1,12 +1,12 @@
 # Qualifying the service runtime
 
-The independent staging comparator also needs the matching ffprobe executable on PATH. It enumerates every audio stream and independently hashes decoded PCM. Tests ran both FFmpeg/ffprobe 7.1.1 and 9.1.
+The independent staging comparator needs a matching ffprobe executable on PATH. It enumerates every audio stream and independently hashes decoded PCM. The four Windows regression environments exercised FFmpeg/ffprobe 6.1.1, 7.1.1 and 9.1. Version 6.1.1 provided compatibility evidence after a hosted decoder returned success despite reporting a damaged track. [Windows configurations and outcomes](TEST-RESULTS.md)
 
 Use the interpreter and PATH of the intended service identity. Run `python service.py check-runtime`, `python -m pip check` and `python tools/check_dependencies.py --include-dev`. The first command reads native versions and exits with status 1 when a component needs vendor review. Inventory includes the Python TLS library, the separate library loaded by PyCA, the Expat version, SQLite source ID, FFmpeg executable and selected journal policy. Record that output privately. Check the operating system’s security updates and vendor backports separately.
 
 | Component | Original Windows regression environment | Isolated newer Windows environment |
 |---|---|---|
-| CPython | 3.13.3 | 3.13.18, managed standalone build obtained with uv 0.13.10 |
+| CPython | 3.13.3 | 3.13.18 and 3.12.16, independently installed managed standalone builds |
 | SQLite / journal | 3.49.1 / DELETE | 3.54.1 / WAL, source ID `2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76` |
 | Python TLS | OpenSSL 3.0.16 | OpenSSL 3.5.9 |
 | PyCA cryptography 50.0.2 | OpenSSL 4.0.3 | OpenSSL 4.0.3 |

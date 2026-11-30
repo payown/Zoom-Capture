@@ -630,7 +630,7 @@
       "severity": "P2",
       "confirmation": "confirmed",
       "previous_status": "pending_external_acceptance",
-      "status": "external_acceptance",
+      "status": "resolved_locally",
       "related_independent_findings": [
         "PRES-01",
         "PRES-02",
@@ -640,17 +640,18 @@
       "baseline_evidence": "The permanent suite and a six-cell CI definition exist. The full test command actually ran on Windows. A remote matrix run and evidence that deliberately breaking the required invariants fails CI were unavailable at this local-only tip.",
       "original_defect": "The original checkout has no project tests or workflow. The long worker duplicates audio selection from an unused client helper, making independent behavior changes hard to verify.",
       "acceptance": "A clean checkout runs regression tests on supported Python versions in CI; deliberately breaking collision/validation/catch-up guarantees fails CI.",
-      "remediation": "Retain nonempty private attempts. Re-sync, decode, hash and recheck ownership before publication after a process exit. Require a positive provider file size, coherent transfer, per-track decode and matching readback. Insufficient proof keeps bytes private. Durably retain failed account and host intervals beyond the moving sweep horizon; distinguish inaccessible, partial, departed and retry states. Commit due span and dispatch state durably; retry misfires and owner death independently of day rollover.",
+      "remediation": "Run the Python suite on six clean Windows, Ubuntu and macOS Python 3.12 and 3.13 runners. Run hosted Chromium separately. Use deliberately weakened in-memory fixtures to verify that the ownership, multi-track validation and catch-up regressions detect each failure.",
       "regressions": [
-        "Complete suite and browser run in TEST-RESULTS.md",
+        ".github/workflows/regression.yml",
+        "tools/check_regression_controls.py",
+        "tests/test_archive.py",
         "tests/test_archive_integrity.py",
-        "tests/test_archive_integrity.py, tests/test_staging_manifest.py",
         "tests/test_discovery_round2.py",
-        "tests/test_discovery_round2.py, tests/test_worker_runtime.py"
+        "TEST-RESULTS.md"
       ],
-      "verification": "Independent source-offline SHA-256 and repeated OS exits; a failed validation transaction preserves the candidate. Fragmented prefix and unknown-size original stay unverified; a genuinely short file with corroboration completes. Failed old sweep date and failed initial roster followed by extended downtime recover older coverage. Busy midnight, worker start failure and subprocess death preserve due work.",
-      "remaining_limitations": "Release-revision CI and platform evidence. See TEST-RESULTS.md.",
-      "external_acceptance": "Release-revision CI and platform evidence. See TEST-RESULTS.md."
+      "verification": "All seven hosted jobs passed on the decoder correction f69d7e1 and the receipt-upgrade candidate 407b7e8. Each final Windows and macOS job passed all 164 tests. On each final Linux job 162 passed and two case-insensitive filesystem tests were inapplicable. Hosted Chromium passed all 17 states. Three deliberately weakened controls failed at the expected assertion on Ubuntu with Python 3.13. https://github.com/payown/Zoom-Capture/actions/runs/46515169780",
+      "remaining_limitations": "Production supervisors, deployed storage, tenant inventory and human assistive technology have separate acceptance findings.",
+      "external_acceptance": null
     },
     {
       "id": "SEC-01",
@@ -1512,6 +1513,9 @@
   "round_two_challenges": [
     {
       "id": "R2-01",
+      "severity": "P1",
+      "verification": "An unbound populated configuration failed preflight when its historical database was absent.",
+      "external_acceptance": "Related target checks remain under OPS-05.",
       "related": [
         "OPS-R2"
       ],
@@ -1524,6 +1528,9 @@
     },
     {
       "id": "R2-02",
+      "severity": "P1",
+      "verification": "An empty legacy database failed sealing and a changing source failed the backup witness.",
+      "external_acceptance": "Related target checks remain under OPS-05.",
       "related": [
         "OPS-R2"
       ],
@@ -1536,6 +1543,9 @@
     },
     {
       "id": "R2-03",
+      "severity": "P1",
+      "verification": "Re-enabling the shared clock in another process left the inspection owner offline; privacy maintenance still ran.",
+      "external_acceptance": "Related target checks remain under OPS-05.",
       "related": [
         "OPS-R3"
       ],
@@ -1548,6 +1558,9 @@
     },
     {
       "id": "R2-04",
+      "severity": "P1",
+      "verification": "The selected interval remained visible in the job result behind more than 100 older gaps.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-03",
         "DISC-04"
@@ -1561,6 +1574,9 @@
     },
     {
       "id": "R2-05",
+      "severity": "P1",
+      "verification": "A second root and another selector each reported the contradiction and withdrew the stale verification.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "PRES-02",
         "ARC-05"
@@ -1574,6 +1590,9 @@
     },
     {
       "id": "R2-06",
+      "severity": "P1",
+      "verification": "The restarted worker recovered staged audio before the simulated credential failure.",
+      "external_acceptance": "Related target checks remain under ARC-09.",
       "related": [
         "PRES-01",
         "ARC-13"
@@ -1587,6 +1606,9 @@
     },
     {
       "id": "R2-07",
+      "severity": "P1",
+      "verification": "A shortened terminal page following a larger declared total produced an incomplete coverage result.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-07"
       ],
@@ -1599,6 +1621,9 @@
     },
     {
       "id": "R2-08",
+      "severity": "P1",
+      "verification": "The worker retained an incomplete occurrence and retried its detail after fresh listings stopped including it.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-02",
         "DISC-07"
@@ -1612,6 +1637,9 @@
     },
     {
       "id": "R2-09",
+      "severity": "P1",
+      "verification": "A malformed participant list kept the mixed recording and produced an unresolved interval.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-01",
         "DISC-07"
@@ -1625,6 +1653,9 @@
     },
     {
       "id": "R2-10",
+      "severity": "P1",
+      "verification": "The first-roster error and 21-day offline interval did not drop the intervening test dates.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-04",
         "DISC-05"
@@ -1638,6 +1669,9 @@
     },
     {
       "id": "R2-11",
+      "severity": "P2",
+      "verification": "Repeated omitted and expired detail produced a visible action for the affected occurrence.",
+      "external_acceptance": "Related target checks remain under ARC-09.",
       "related": [
         "DISC-03",
         "DISC-04"
@@ -1651,6 +1685,9 @@
     },
     {
       "id": "R2-12",
+      "severity": "P1",
+      "verification": "The original worker test accepted the fresh locator after replay; the same verified sibling stayed out of the waiting count.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "DISC-02",
         "ARC-08"
@@ -1664,6 +1701,9 @@
     },
     {
       "id": "R2-13",
+      "severity": "P2",
+      "verification": "The segment-date regression retained the last observed timestamp and date on a sparse follow-up.",
+      "external_acceptance": "Related target checks remain under ARC-01.",
       "related": [
         "ARC-11"
       ],
@@ -1676,6 +1716,9 @@
     },
     {
       "id": "R2-14",
+      "severity": "P1",
+      "verification": "The independent comparator rejected missing proof, a damaged track, a linked file and root replacement.",
+      "external_acceptance": "Related target checks remain under ARC-01, SEC-04.",
       "related": [
         "PRES-02",
         "PRES-04",
@@ -1690,6 +1733,9 @@
     },
     {
       "id": "R2-15",
+      "severity": "P1",
+      "verification": "Both streamhash formats accepted complete tracks and rejected empty or absent track output.",
+      "external_acceptance": "Related target checks remain under DEP-01.",
       "related": [
         "PRES-02",
         "DEP-01"
@@ -1703,6 +1749,9 @@
     },
     {
       "id": "R2-16",
+      "severity": "P1",
+      "verification": "A known-size stage survived the final close error and recovered with the provider unavailable.",
+      "external_acceptance": "Related target checks remain under OPS-05.",
       "related": [
         "PRES-01"
       ],
@@ -1715,6 +1764,9 @@
     },
     {
       "id": "R2-17",
+      "severity": "P1",
+      "verification": "Native Windows hard-link tests retained the unowned link after a private directory was replaced.",
+      "external_acceptance": "Related target checks remain under SEC-04, OPS-05.",
       "related": [
         "PRES-01",
         "PRES-04"
@@ -1728,6 +1780,9 @@
     },
     {
       "id": "R2-18",
+      "severity": "P2",
+      "verification": "The original expired-dialog interleaving failed, and the corrected sequence passed in local and hosted Chromium.",
+      "external_acceptance": "Related target checks remain under UI-01.",
       "related": ["AX-01", "UI-01"],
       "failure": "A queued native dialog close event discarded the next Edit response after focus returned to the account list.",
       "regressions": "tests/browser/round2.cjs",
@@ -1738,6 +1793,9 @@
     },
     {
       "id": "R2-19",
+      "severity": "P1",
+      "verification": "The same damaged second track triggered a diagnostic with exit zero on two builds of FFmpeg 6.1.1. Corrected validation and comparison rejected the bytes.",
+      "external_acceptance": "Related target checks remain under DEP-01, ARC-01.",
       "related": ["PRES-02", "ARC-05", "DEP-01"],
       "failure": "FFmpeg 6.1.1 logged a damaged second AAC track at error level yet returned success and a nonempty PCM digest.",
       "regressions": "tests/test_archive_integrity.py, tests/test_staging_manifest.py",
@@ -1745,6 +1803,19 @@
       "status": "resolved_locally",
       "confirmation": "reproduced on Ubuntu 24.04 and on the same FFmpeg version on Windows",
       "remaining_limitations": "Undetectable same-length replacements still require an independent source digest."
+    },
+    {
+      "id": "R2-20",
+      "severity": "P1",
+      "verification": "The real legacy-writer challenge retained six hashes, verified its three clean recordings and kept the three damaged ones unresolved over repeated recovery.",
+      "external_acceptance": "Related target checks remain under OPS-05, ARC-01.",
+      "related": ["R2-19", "ARC-05", "PRES-01", "PRES-02"],
+      "failure": "Older verified or validated receipts remained trusted after the validation rules changed. Offline recovery could publish a damaged private stage even after the newer decoder rejected its bytes.",
+      "regressions": "tests/test_archive_integrity.py: test_schema_three_upgrade_rechecks_verified_validated_and_published_bytes, test_schema_three_upgrade_direct_capture_finishes_interrupted_verified_commit",
+      "remediation": "Withdraw old receipts in one schema transaction. Validate retained public and private files with the current decoder and prefer an already published matching destination after an interrupted verified commit.",
+      "status": "resolved_locally",
+      "confirmation": "The actual ee5198e writer and FFmpeg 6.1.1 produced six historical receipts. Two offline recovery cycles credited only the three valid files after correction and preserved every file hash. A second reviewer confirmed all eight direct capture cases across four boundaries.",
+      "remaining_limitations": "Stop older writers during migration. Target storage and independently witnessed source bytes still require deployment-specific acceptance."
     }
   ],
   "scorecard": [
@@ -1933,11 +2004,11 @@
         1,
         1,
         1,
-        0.5
+        1
       ],
-      "category_score": 87.5,
+      "category_score": 100,
       "controls": "Unit, integration, failure simulation, CI",
-      "rationale": "Suite includes unit, integrated provider/decoder, abrupt process and browser tests. Remote matrix evidence is assessed separately.",
+      "rationale": "Positive regressions passed across six hosted OS/Python cells. Three deliberately weakened controls triggered their expected assertions. Hosted Chromium exercised 17 accessibility states.",
       "independent": 75
     },
     {

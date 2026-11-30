@@ -19,3 +19,9 @@ Independent challenges also reproduced a selected-date gap past the first status
 - `328065b` integrates offline admission and maintenance with accessible dialogs, gap status and filtered exports. The real browser verified an explicit authenticated retry without replaying edits or deletions.
 - `3ea6dcf` addresses the last complete-writer exception and a replaced staging-directory link. Both link-boundary controls passed on actual Windows storage.
 - `23bb1ba` records qualified native builds and excludes release candidates from automatic version-floor approval. The Nov 24 OpenSSL advisory still requires target review.
+
+- `e6643bb` exercises three positive regressions against deliberately broken ownership, decoder and catch-up controls. Each must fail at its intended assertion.
+- `d25b36f` corrects a hosted Chromium race after an expired Delete dialog closes. The next Edit response and restored keyboard focus are covered deterministically.
+- `ee5198e` captures actual native versions and uses a stable Ubuntu image after a runner could not install FFmpeg. Both Ubuntu Python jobs then exercised an older decoder and exposed a damaged-track false pass.
+- `f69d7e1` requires error-free decoding even when FFmpeg reports exit zero. The original damaged fixture now remains private with its digest intact. The independent comparator's bounded diagnostic check was exercised with an oversized error stream, a short track, silence and an intentional timeline gap.
+- `407b7e8` withdraws old schema-3 receipts before reporting counts and revalidates retained files with the current decoder. Two independent reviewers demonstrated correct offline recovery for public, private and interrupted publications. A forced SQLite error rolled back the migration and its version together. Reopening twice after removing the simulated fault applied it once.

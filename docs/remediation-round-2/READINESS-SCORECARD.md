@@ -1,6 +1,6 @@
 # Production readiness
 
-**79/100 (79.375 unrounded), subject to the release gates.** Scores under the same rubric were 27.375 on the original audit, 80.375 on the first remediation self-assessment and 62.875 on the independent review. A 1, ½ or 0 applies to each of four controls. Category score is 25 times their sum; the final score sums each category score times its percentage weight. A numerical score does not authorize tenant access or production.
+**80/100 (79.625 unrounded), subject to the release gates.** Scores under the same rubric were 27.375 on the original audit, 80.375 on the first remediation self-assessment and 62.875 on the independent review. A 1, ½ or 0 applies to each of four controls. Category score is 25 times their sum; the final score sums each category score times its percentage weight. A numerical score does not authorize tenant access or production.
 
 | Category and ordered controls | Weight | Original | First | Independent | Current | Current credits |
 |---|---:|---:|---:|---:|---:|---|
@@ -15,7 +15,7 @@
 | Operational visibility — Current activity, recent counts, account outcome, durable incident history | 4% | 25 | 100 | 75 | 87.5 | 1, 1, ½, 1 |
 | Performance — Media memory, query cost, dashboard scans, multi-account/network efficiency | 2% | 50 | 75 | 75 | 75 | 1, ½, 1, ½ |
 | Maintainability — Module boundaries, config/API separation, worker testability, repeatable deployment | 2% | 50 | 87.5 | 87.5 | 87.5 | 1, 1, 1, ½ |
-| Automated test coverage — Unit, integration, failure simulation, CI | 2% | 0 | 87.5 | 75 | 87.5 | 1, 1, 1, ½ |
+| Automated test coverage — Unit, integration, failure simulation, CI | 2% | 0 | 87.5 | 75 | 100 | 1, 1, 1, 1 |
 | Deployment reliability — Supervisor, environment/install, web/worker ownership, graceful recovery | 2% | 25 | 75 | 50 | 62.5 | ½, ½, 1, ½ |
 
 ## Basis of current credits
@@ -31,7 +31,7 @@
 - **Operational visibility.** Durable, paginated gaps and physical/private/verified counts work locally. Actual account completeness needs independent tenant inventory.
 - **Performance.** Bounded media writes, indexed dashboard reads and media priority were tested. Production-scale query, storage and recovery costs remain unmeasured.
 - **Maintainability.** Separable components, injectable boundaries, hash locks and repeatable offline tests were used. Some deployment and native qualification remains external.
-- **Automated test coverage.** Suite includes unit, integrated provider/decoder, abrupt process and browser tests. Remote matrix evidence is assessed separately.
+- **Automated test coverage.** Positive regressions passed across six hosted OS/Python cells. Three deliberately weakened controls triggered their expected assertions. Hosted Chromium exercised 17 accessibility states. [Hosted verification](https://github.com/payown/Zoom-Capture/actions/runs/46515169780)
 - **Deployment reliability.** Local guarded inspection and worker ownership passed. Native supervisors, actual storage continuity and target transport remain external.
 
 [Original rubric](../audit/EXECUTIVE-SUMMARY.md) · [Prior remediation](../remediation/TEST-RESULTS.md) · [Independent audit](../independent-review/READINESS-SCORECARD.md) · [Tests](TEST-RESULTS.md) · [Release blockers](RELEASE-BLOCKERS.md)

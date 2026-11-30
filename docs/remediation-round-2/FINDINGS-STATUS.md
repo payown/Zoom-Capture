@@ -1,6 +1,6 @@
 # Round two finding tracker
 
-At baseline 23 original findings were locally verified, 16 were unresolved and nine required external acceptance. The inventory below retains all 48 original IDs, IO-01, the 23 independent findings and the 19 additional cases found during this round. Several cases share an underlying defect. See the [machine-readable record](FINDINGS.json) for the original problem, acceptance criterion, evidence, remediation, specific regressions and limitations for each ID.
+At baseline 23 original findings were locally verified, 16 were unresolved and nine required external acceptance. The inventory below retains all 48 original IDs, IO-01, the 23 independent findings and the 20 additional cases found during this round. Several cases share an underlying defect. The machine-readable ledger includes a severity, observed failure, correction, verification result and remaining external requirements for each round-two case. See the [machine-readable record](FINDINGS.json) for the original problem, acceptance criterion, evidence, remediation, specific regressions and limitations for each ID.
 
 ## Original findings
 
@@ -34,7 +34,7 @@ At baseline 23 original findings were locally verified, 16 were unresolved and n
 | PERF-01 | P2 | Locally resolved. | PRES-05 |
 | PERF-02 | P2 | Locally resolved. | DISC-08 |
 | PERF-03 | P2 | Locally resolved. | AX-02 |
-| QA-01 | P2 | External acceptance. Release-revision CI and platform evidence. See TEST-RESULTS.md. | PRES-01, PRES-02, DISC-04, DISC-06 |
+| QA-01 | P2 | Resolved. All six hosted platform jobs, hosted Chromium and the three regression sensitivity controls passed. [CI evidence](https://github.com/payown/Zoom-Capture/actions/runs/46515169780). | PRES-01, PRES-02, DISC-04, DISC-06 |
 | SEC-01 | P0 | Locally resolved. | Original regression retained |
 | SEC-02 | P1 | External acceptance. Actual proxy, TLS and forwarded-header configuration. | Original regression retained |
 | SEC-03 | P1 | Locally resolved. | Original regression retained |
@@ -108,5 +108,6 @@ At baseline 23 original findings were locally verified, 16 were unresolved and n
 | R2-17 | PRES-01, PRES-04 | A same-file link in a replaced staging directory could masquerade as the service’s publication link during cleanup. | Require the recorded stage-directory identity and file inode before link cleanup or ownership credit. |
 | R2-18 | AX-01, UI-01 | A queued native dialog close event discarded the next Edit response after focus returned to the account list. | Clear secrets, invalidate pending responses and restore focus synchronously on dismissal before accepting the next account action. |
 | R2-19 | PRES-02, ARC-05, DEP-01 | FFmpeg 6.1.1 logged a damaged second AAC track at error level yet returned success and a nonempty PCM digest. | Require a clean error-level diagnostic stream in production and in the independent per-track comparator, with bounded consumption and private byte preservation. |
+| R2-20 | R2-19, ARC-05, PRES-01, PRES-02 | A schema-3 installation kept older decoder receipts trusted through reopen and published a damaged validated stage during offline recovery. | On opening a schema-3 ledger, withdraw prior trust. Recheck public and private receipts offline, including publication interrupted before cleanup. Independent six-file and eight-case checks preserved the bytes and counted only intact files. |
 
-Each challenge has a permanent synthetic regression in the machine-readable ledger. The first audit's unsupported shared-root topology also gained a dedicated archive-binding control and a positive paired-restore test. It was previously demonstrated, so it is excluded from the 19 additional cases. Intel macOS packaging and TLS version observations are release qualifications. [Independent verification](INDEPENDENT-VERIFICATION.md) · [Release blockers](RELEASE-BLOCKERS.md)
+Each challenge has a permanent synthetic regression in the machine-readable ledger. The first audit's unsupported shared-root topology also gained a dedicated archive-binding control and a positive paired-restore test. It was previously demonstrated, so it is excluded from the 20 additional cases. Intel macOS packaging and TLS version observations are release qualifications. [Independent verification](INDEPENDENT-VERIFICATION.md) · [Release blockers](RELEASE-BLOCKERS.md)
