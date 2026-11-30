@@ -78,6 +78,28 @@ async function accountRecovery(page, context, origin, password, scan) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"hidden"});
     assert.equal(await page.locator("#zoomClientSecret").inputValue(),"");
+
+    // A second account action can start after focus returns and before the browser
+    // delivers the previous dialog's native close event. Complete the Edit fetch last.
+    await remove.press("Enter");
+    await deletion.waitFor();
+    const edit = page.getByRole("button",{name:"Edit Renamed fixture",exact:true});
+    const account = await edit.evaluate(button => button.closest("[data-account]").dataset.account);
+    await edit.evaluate(button => {
+        const previous = document.querySelector("#deleteDialog");
+        window.previousDialogClosed = new Promise(resolve =>
+            previous.addEventListener("close",() => resolve(),{once:true}));
+        previous.querySelector("[data-dismiss]").addEventListener("click",() => button.click(),{once:true});
+    });
+    await page.route(origin + "/api/accounts/" + encodeURIComponent(account), async route => {
+        await page.evaluate(() => window.previousDialogClosed);
+        await route.continue();
+    },{times:1});
+    await deletion.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+    await dialog.waitFor();
+    assert.ok(await dialog.locator("#accountName").evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
 }
 
 async function logAndExport(page, origin, first) {

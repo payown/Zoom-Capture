@@ -11,13 +11,22 @@ let originalAccount = null;
 let deleting = null;
 let dialogGeneration = 0;
 
+function closeDialog(dialog) {
+    // close() restores focus before the native close event. Invalidate outstanding
+    // work now so that event cannot discard an account action the user starts next.
+    dialogGeneration++;
+    dialog.querySelector('[data-session-recovery]').hidden = true;
+    if (dialog === accountDialog) accountForm.elements.client_secret.value = '';
+    const returnTo = opener.isConnected ? opener : addButton;
+    dialog.close();
+    returnTo.focus();
+}
+
 for (const dialog of [accountDialog, deleteDialog]) {
-    dialog.querySelector('[data-dismiss]').addEventListener('click', () => dialog.close());
-    dialog.addEventListener('close', () => {
-        dialogGeneration++;
-        dialog.querySelector('[data-session-recovery]').hidden = true;
-        (opener.isConnected ? opener : addButton).focus();
-        if (dialog === accountDialog) accountForm.elements.client_secret.value = '';
+    dialog.querySelector('[data-dismiss]').addEventListener('click', () => closeDialog(dialog));
+    dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        closeDialog(dialog);
     });
 }
 function coverageFields() {
@@ -204,7 +213,7 @@ accountForm.addEventListener('submit', async event => {
         } catch (refreshError) {
             message += ' ' + refreshError.message;
         }
-        if (generation === dialogGeneration) accountDialog.close();
+        if (generation === dialogGeneration) closeDialog(accountDialog);
         showToast(message);
     } catch (error) {
         if (generation !== dialogGeneration) {
@@ -237,7 +246,7 @@ document.getElementById('deleteConfirm').addEventListener('click', async event =
         if (generation === dialogGeneration) {
             opener = next;
             deleting = null;
-            deleteDialog.close();
+            closeDialog(deleteDialog);
         }
         showToast('Account removed from future runs.');
     } catch (error) {

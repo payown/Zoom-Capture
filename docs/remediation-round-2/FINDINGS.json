@@ -1725,6 +1725,16 @@
       "status": "resolved_locally",
       "confirmation": "confirmed during iterative review",
       "remaining_limitations": "Target controls remain applicable."
+    },
+    {
+      "id": "R2-18",
+      "related": ["AX-01", "UI-01"],
+      "failure": "A queued native dialog close event discarded the next Edit response after focus returned to the account list.",
+      "regressions": "tests/browser/round2.cjs",
+      "remediation": "Clear secrets, invalidate pending responses and restore focus synchronously on dismissal before accepting the next account action.",
+      "status": "resolved_locally",
+      "confirmation": "reproduced on hosted Chromium and deterministically forced on the pre-fix local application",
+      "remaining_limitations": "Native screen-reader acceptance remains external."
     }
   ],
   "scorecard": [

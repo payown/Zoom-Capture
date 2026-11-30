@@ -1,5 +1,7 @@
 # Administrative accessibility validation
 
+Hosted Chromium exposed a timing defect after an expired Delete dialog was cancelled and Edit was immediately activated. R2-18 moves cleanup before focus restoration. A deterministic delayed-response test failed on the previous implementation and passed with all 17 local browser states after correction. [Hosted and local results](TEST-RESULTS.md)
+
 The Windows Chromium fixture passed keyboard and workflow checks and 17 automated axe and 320-CSS-pixel document-width checks. The tests exercised a signed-in administrator through real session expiry, reauthentication, account creation and editing, cancellation of a pending deletion, log recovery, file downloads and navigation across a large recording-coverage inventory. Native screen-reader usability and complete WCAG 2.2 AA conformance remain open.
 
 ## Corrected workflows
