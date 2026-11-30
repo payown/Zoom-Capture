@@ -1,285 +1,322 @@
-"""Thread-safe configuration manager with atomic writes and file locking."""
+"""Validated JSON configuration with cross-process read/modify/write transactions."""
 
+import copy
 import json
-import logging
 import os
-import uuid
+import re
 import tempfile
-from datetime import datetime
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from filelock import FileLock
+from tzlocal import get_localzone_name
 
-logger = logging.getLogger(__name__)
+from runtime_secrets import encryption_key
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
-
 DEFAULT_CONFIG = {
+    "accounts": [],
+    "downloaded_recordings": [],
     "base_archive_path": "",
     "log_path": "",
     "run_time": "13:00",
-    "accounts": [],
-    "downloaded_recordings": [],
+    "reconciliation_days": 7,
+    "history_days": 365,
+    "collect_participants": False,
+    "participant_retention_days": 30,
+}
+SETTINGS = (DEFAULT_CONFIG.keys() - {"accounts", "downloaded_recordings"}) | {
+    "timezone"
 }
 
-# Fields that are encrypted at rest in config.json
-_ENCRYPTED_FIELDS = {"client_secret"}
+
+class ConfigError(ValueError):
+    """An operator-correctable configuration error without private field values."""
+
+
+def _validate(config):
+    if not isinstance(config, dict):
+        raise ConfigError("Configuration must be a JSON object.")
+    if not isinstance(config["accounts"], list) or not isinstance(
+        config["downloaded_recordings"], list
+    ):
+        raise ConfigError("Accounts and legacy recording history must be lists.")
+    if not isinstance(config.get("auth", {}), dict):
+        raise ConfigError("Dashboard authentication data must be an object.")
+    auth = config.get("auth", {})
+    if auth and (
+        not isinstance(auth.get("password_hash"), str) or not auth["password_hash"]
+    ):
+        raise ConfigError("Dashboard authentication data is incomplete.")
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", str(config["run_time"])):
+        raise ConfigError("Scheduled time must be HH:MM in the 24-hour clock.")
+    try:
+        ZoneInfo(config["timezone"])
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        raise ConfigError("Select a valid IANA time zone.") from None
+    for field in ("reconciliation_days", "history_days", "participant_retention_days"):
+        if type(config[field]) is not int or not 1 <= config[field] <= 3650:
+            raise ConfigError(f"{field} must be an integer from 1 to 3650.")
+    for field in ("base_archive_path", "log_path"):
+        if not isinstance(config[field], str) or "\x00" in config[field]:
+            raise ConfigError(f"{field} must be a directory path.")
+    if type(config["collect_participants"]) is not bool:
+        raise ConfigError("Attendance collection must be enabled or disabled.")
+    seen = set()
+    for account in config["accounts"]:
+        if not isinstance(account, dict) or not all(
+            isinstance(account.get(k), str) and account[k].strip()
+            for k in ("id", "custom_name", "account_id", "client_id", "client_secret")
+        ):
+            raise ConfigError(
+                "A Zoom account is incomplete. Check the account configuration."
+            )
+        if account["id"] in seen or type(account.get("enabled", True)) is not bool:
+            raise ConfigError(
+                "Each account needs a unique ID and a boolean enabled setting."
+            )
+        seen.add(account["id"])
+        mode = account.get("host_mode", "")
+        ids = account.get("host_ids", [])
+        if (
+            mode not in ("", "selected", "all_active")
+            or not isinstance(ids, list)
+            or not all(isinstance(h, str) and h.strip() for h in ids)
+        ):
+            raise ConfigError(
+                "Choose a valid host mode and a list of host IDs or emails."
+            )
+        if mode == "selected" and not ids:
+            raise ConfigError("Enter at least one recording host.")
 
 
 class ConfigManager:
-    """Thread-safe configuration manager with atomic writes and file locking."""
-
     def __init__(self, config_path: Path = CONFIG_PATH):
-        self._config_path = config_path
-        self._lock_path = config_path.parent / (config_path.name + ".lock")
-        self._lock = FileLock(str(self._lock_path), timeout=10)
-        self._fernet = self._init_fernet()
+        self._config_path = Path(config_path)
+        self._lock = FileLock(str(self._config_path) + ".lock", timeout=15)
+        self._fernet = None
 
-    @staticmethod
-    def _init_fernet() -> Optional[Fernet]:
-        """Initialise Fernet cipher from ZOOM_CAPTURE_ENCRYPTION_KEY env var.
+    @property
+    def config_path(self):
+        return self._config_path
 
-        The env var must be a URL-safe base64-encoded 32-byte key.
-        Generate one with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-        """
-        key = os.environ.get("ZOOM_CAPTURE_ENCRYPTION_KEY")
-        if not key:
-            logger.warning(
-                "ZOOM_CAPTURE_ENCRYPTION_KEY not set. "
-                "Credentials will be stored in plaintext. "
-                "Generate a key with: python -c "
-                "\"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+    def _cipher(self, decrypting=False):
+        if self._fernet is None:
+            key_path = (
+                self._config_path.parent / ".zoom-capture-secrets" / "credentials.key"
             )
-            return None
-        try:
-            return Fernet(key.encode())
-        except Exception as e:
-            logger.error("Invalid ZOOM_CAPTURE_ENCRYPTION_KEY: %s", e)
-            return None
+            if (
+                decrypting
+                and "ZOOM_CAPTURE_ENCRYPTION_KEY" not in os.environ
+                and not key_path.exists()
+            ):
+                raise ConfigError(
+                    "Encrypted credentials require the original key. Restore your protected backup."
+                )
+            self._fernet = encryption_key(self._config_path.parent)
+        return self._fernet
 
-    def _encrypt(self, value: str) -> str:
-        """Encrypt a string value. Returns 'enc:...' prefixed ciphertext."""
-        if not self._fernet or not value:
-            return value
-        token = self._fernet.encrypt(value.encode()).decode()
-        return f"enc:{token}"
-
-    def _decrypt(self, value: str) -> str:
-        """Decrypt a value if it has the 'enc:' prefix, otherwise return as-is."""
-        if not value or not value.startswith("enc:"):
-            return value
-        if not self._fernet:
-            logger.error("Cannot decrypt value: encryption key not configured")
-            return value
-        try:
-            return self._fernet.decrypt(value[4:].encode()).decode()
-        except InvalidToken:
-            logger.error("Failed to decrypt value - wrong key or corrupted data")
-            return value
-
-    def _encrypt_account(self, account: dict) -> dict:
-        """Return a copy of account with sensitive fields encrypted."""
-        encrypted = account.copy()
-        for field in _ENCRYPTED_FIELDS:
-            if field in encrypted and encrypted[field] and not encrypted[field].startswith("enc:"):
-                encrypted[field] = self._encrypt(encrypted[field])
-        return encrypted
-
-    def _decrypt_account(self, account: dict) -> dict:
-        """Return a copy of account with sensitive fields decrypted."""
-        decrypted = account.copy()
-        for field in _ENCRYPTED_FIELDS:
-            if field in decrypted and decrypted[field]:
-                decrypted[field] = self._decrypt(decrypted[field])
-        return decrypted
-
-    def ensure_config_exists(self) -> None:
-        """Create config file with defaults if it does not exist.
-
-        Also migrates any plaintext secrets to encrypted form if an
-        encryption key is now available.
-        """
-        if not self._config_path.exists():
-            self.save(DEFAULT_CONFIG.copy())
-        elif self._fernet:
-            self._migrate_plaintext_secrets()
-
-    def _migrate_plaintext_secrets(self) -> None:
-        """Encrypt any plaintext secrets found in existing config."""
-        config = self.load()
-        migrated = False
-        for acct in config.get("accounts", []):
-            for field in _ENCRYPTED_FIELDS:
-                value = acct.get(field, "")
-                if value and not value.startswith("enc:"):
-                    acct[field] = self._encrypt(value)
-                    migrated = True
-        if migrated:
-            self.save(config)
-            logger.info("Migrated plaintext credentials to encrypted storage")
-
-    def load(self) -> dict:
-        """Acquire lock, read JSON, return dict."""
-        with self._lock:
-            if not self._config_path.exists():
-                self.ensure_config_exists()
-            text = self._config_path.read_text(encoding="utf-8")
-            config = json.loads(text)
-            # Backfill any missing default keys
-            for key, value in DEFAULT_CONFIG.items():
-                if key not in config:
-                    config[key] = value if not isinstance(value, list) else []
-            return config
-
-    def save(self, config: dict) -> None:
-        """Acquire lock, write to temp file, atomic rename."""
-        with self._lock:
-            dir_path = self._config_path.parent
-            fd, tmp_path = tempfile.mkstemp(dir=str(dir_path), suffix=".tmp")
+    def _decrypt_account(self, acct):
+        result = dict(acct)
+        result.setdefault("enabled", True)
+        value = result["client_secret"]
+        if value.startswith("enc:"):
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(config, f, indent=2, ensure_ascii=False)
-                os.replace(tmp_path, str(self._config_path))
-            except Exception:
-                # Clean up temp file on failure
+                result["client_secret"] = (
+                    self._cipher(True).decrypt(value[4:].encode()).decode()
+                )
+            except InvalidToken:
+                raise ConfigError(
+                    "Cannot decrypt credentials. Restore the matching encryption key."
+                ) from None
+        return result
+
+    def _read(self):
+        defaults = copy.deepcopy(DEFAULT_CONFIG)
+        defaults["timezone"] = get_localzone_name() or "UTC"
+        if not self._config_path.exists():
+            self._write(defaults)
+            return defaults
+        try:
+            raw = json.loads(self._config_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict):
+                raise ConfigError("Configuration must be an object.")
+            config = defaults | raw
+            _validate(config)
+        except (ValueError, UnicodeError) as exc:
+            raise ConfigError(
+                "Configuration is invalid. Repair it or restore a protected backup. "
+                + (str(exc) if isinstance(exc, ConfigError) else "Check JSON syntax.")
+            ) from None
+        return config
+
+    def _write(self, config):
+        _validate(config)
+        fd, name = tempfile.mkstemp(dir=self._config_path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(config, stream, indent=2, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self._config_path)
+            if os.name == "posix":
+                descriptor = os.open(self._config_path.parent, os.O_RDONLY)
                 try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-                raise
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+        finally:
+            Path(name).unlink(missing_ok=True)
 
-    # --- Account CRUD ---
+    def _encrypted(self, config):
+        result = copy.deepcopy(config)
+        for acct in result["accounts"]:
+            value = acct["client_secret"]
+            if value.startswith("enc:"):
+                self._decrypt_account(acct)
+            else:
+                acct["client_secret"] = (
+                    "enc:" + self._cipher().encrypt(value.encode()).decode()
+                )
+        return result
 
-    def get_accounts(self) -> list[dict]:
-        """Return all accounts with sensitive fields decrypted."""
-        return [self._decrypt_account(a) for a in self.load().get("accounts", [])]
+    def ensure_config_exists(self):
+        with self._lock:
+            config = self._read()
+            encrypted = self._encrypted(config)
+            if encrypted != config:
+                self._write(encrypted)
 
-    def get_account(self, account_id: str) -> Optional[dict]:
-        """Return a single account by its UUID (decrypted), or None."""
-        for acct in self.get_accounts():
-            if acct["id"] == account_id:
-                return acct
-        return None
+    def load(self):
+        with self._lock:
+            return self._read()
 
-    def add_account(self, name: str, account_id: str, client_id: str,
-                    client_secret: str) -> dict:
-        """Create a new account entry (encrypted at rest) and save."""
-        config = self.load()
-        new_account = {
-            "id": str(uuid.uuid4()),
-            "custom_name": name,
-            "account_id": account_id,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "enabled": True,
-            "created_at": datetime.now().isoformat(),
-            "last_successful_run": None,
-        }
-        config["accounts"].append(self._encrypt_account(new_account))
-        self.save(config)
-        return new_account
+    def save(self, config):
+        """Import a complete configuration snapshot. Ordinary edits use locked mutations."""
+        with self._lock:
+            full = (
+                copy.deepcopy(DEFAULT_CONFIG)
+                | {"timezone": get_localzone_name() or "UTC"}
+                | config
+            )
+            _validate(full)
+            self._write(self._encrypted(full))
 
-    def update_account(self, id: str, updates: dict) -> Optional[dict]:
-        """Update an existing account. Returns updated (decrypted) account or None."""
-        config = self.load()
-        for i, acct in enumerate(config["accounts"]):
-            if acct["id"] == id:
-                # Decrypt for modification, then re-encrypt
-                decrypted = self._decrypt_account(acct)
-                allowed = {"custom_name", "client_id", "client_secret", "enabled"}
-                for key in allowed:
-                    if key in updates:
-                        decrypted[key] = updates[key]
-                config["accounts"][i] = self._encrypt_account(decrypted)
-                self.save(config)
-                return decrypted
-        return None
+    def get_accounts(self):
+        return [self._decrypt_account(a) for a in self.load()["accounts"]]
 
-    def delete_account(self, account_id: str) -> bool:
-        """Delete an account by ID. Returns True if found and deleted."""
-        config = self.load()
-        original_len = len(config["accounts"])
-        config["accounts"] = [
-            a for a in config["accounts"] if a["id"] != account_id
-        ]
-        if len(config["accounts"]) < original_len:
+    def get_account(self, account_id):
+        return next((a for a in self.get_accounts() if a["id"] == account_id), None)
+
+    def add_account(self, name, account_id, client_id, client_secret, **coverage):
+        with self._lock:
+            config = self._read()
+            acct = {
+                "id": str(uuid.uuid4()),
+                "custom_name": name,
+                "account_id": account_id,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "enabled": True,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "last_successful_run": None,
+            }
+            acct.update(
+                {k: coverage[k] for k in ("host_mode", "host_ids") if k in coverage}
+            )
+            config["accounts"].append(acct)
             self.save(config)
-            return True
+            return acct
+
+    def update_account(self, id, updates):
+        with self._lock:
+            config = self._read()
+            for acct in config["accounts"]:
+                if acct["id"] == id:
+                    allowed = {
+                        "custom_name",
+                        "client_id",
+                        "client_secret",
+                        "enabled",
+                        "host_mode",
+                        "host_ids",
+                    }
+                    acct.update({k: updates[k] for k in updates.keys() & allowed})
+                    self.save(config)
+                    return self._decrypt_account(acct)
+        return None
+
+    def delete_account(self, account_id):
+        with self._lock:
+            config = self._read()
+            for i, acct in enumerate(config["accounts"]):
+                if acct["id"] == account_id:
+                    del config["accounts"][i]
+                    self._write(config)
+                    return True
         return False
 
-    def toggle_account(self, account_id: str) -> Optional[dict]:
-        """Flip the enabled boolean. Returns updated (decrypted) account or None."""
-        config = self.load()
-        for i, acct in enumerate(config["accounts"]):
-            if acct["id"] == account_id:
-                acct["enabled"] = not acct["enabled"]
-                self.save(config)
-                return self._decrypt_account(acct)
+    def toggle_account(self, account_id):
+        with self._lock:
+            acct = self.get_account(account_id)
+            if acct:
+                return self.update_account(account_id, {"enabled": not acct["enabled"]})
         return None
 
-    # --- Settings ---
-
-    def get_settings(self) -> dict:
-        """Return base_archive_path, log_path, run_time."""
+    def worker_snapshot(self):
         config = self.load()
-        return {
-            "base_archive_path": config.get("base_archive_path", ""),
-            "log_path": config.get("log_path", ""),
-            "run_time": config.get("run_time", "13:00"),
-        }
-
-    def update_settings(self, updates: dict) -> dict:
-        """Update settings fields and save. Returns updated settings."""
-        config = self.load()
-        allowed = {"base_archive_path", "log_path", "run_time"}
-        for key in allowed:
-            if key in updates:
-                config[key] = updates[key]
-        self.save(config)
-        return {k: config.get(k, "") for k in allowed}
-
-    # --- Authentication ---
-
-    def get_auth(self) -> dict:
-        """Return auth settings (password_hash and salt)."""
-        config = self.load()
-        return config.get("auth", {})
-
-    def set_auth(self, salt: str, password_hash: str) -> None:
-        """Store the dashboard password hash and salt."""
-        config = self.load()
-        config["auth"] = {"salt": salt, "password_hash": password_hash}
-        self.save(config)
-
-    # --- Downloaded recordings tracking ---
-
-    def is_recording_downloaded(self, recording_id: str) -> bool:
-        """Check if a recording ID has already been downloaded."""
-        config = self.load()
-        return any(
-            r.get("recording_id") == recording_id
-            for r in config.get("downloaded_recordings", [])
+        return (
+            {k: config[k] for k in SETTINGS},
+            [self._decrypt_account(a) for a in config["accounts"]],
         )
 
-    def mark_recording_downloaded(self, recording_id: str, account_id: str,
-                                  file_path: str) -> None:
-        """Add a recording to the downloaded list."""
+    def get_settings(self):
         config = self.load()
-        config["downloaded_recordings"].append({
-            "recording_id": recording_id,
-            "account_id": account_id,
-            "file_path": file_path,
-            "download_time": datetime.now().isoformat(),
-        })
-        self.save(config)
+        return {k: config[k] for k in SETTINGS}
 
-    def update_account_last_run(self, account_id: str) -> None:
-        """Update the last_successful_run timestamp for an account."""
-        config = self.load()
-        for acct in config["accounts"]:
-            if acct["id"] == account_id:
-                acct["last_successful_run"] = datetime.now().isoformat()
-                break
-        self.save(config)
+    def update_settings(self, updates):
+        with self._lock:
+            config = self._read()
+            config.update({k: updates[k] for k in updates.keys() & SETTINGS})
+            self._write(config)
+            return {k: config[k] for k in SETTINGS}
+
+    def get_auth(self):
+        return self.load().get("auth", {})
+
+    def set_auth(self, salt, password_hash):
+        """Import a legacy verifier without racing other configuration edits."""
+        with self._lock:
+            config = self._read()
+            config["auth"] = {"salt": salt, "password_hash": password_hash}
+            self._write(config)
+
+    def initialize_auth(self, password_hash):
+        with self._lock:
+            config = self._read()
+            if config.get("auth", {}).get("password_hash"):
+                return False
+            config["auth"] = {"password_hash": password_hash}
+            self._write(config)
+            return True
+
+    def upgrade_auth(self, old_hash, new_hash):
+        with self._lock:
+            config = self._read()
+            if config.get("auth", {}).get("password_hash") != old_hash:
+                return False
+            config["auth"] = {"password_hash": new_hash}
+            self._write(config)
+            return True
+
+    def update_account_last_run(self, account_id):
+        with self._lock:
+            config = self._read()
+            for acct in config["accounts"]:
+                if acct["id"] == account_id:
+                    acct["last_successful_run"] = datetime.now(timezone.utc).isoformat()
+                    self._write(config)
+                    return

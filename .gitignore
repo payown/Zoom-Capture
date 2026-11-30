@@ -25,3 +25,19 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local service data, keys, archive media and test environments
+.zoom-capture-secrets/
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite*
+*.lock
+*.m4a
+*.part
+*.log
+logs/
+archive/
+.venv-remediation/
+.pytest_cache/
+node_modules/
