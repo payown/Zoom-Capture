@@ -124,8 +124,9 @@ class ArchiveStore:
         self._clear_stage(root, row)
 
     @staticmethod
-    def _matches(path, row):
+    def _matches(path, row, expected_size=None):
         return bool(path and row["sha256"] and path.is_file() and
+                    (expected_size is None or row["size"] == expected_size) and
                     path.stat().st_size == row["size"] and checksum(path) == row["sha256"])
 
     def _publish(self, root, row):
@@ -138,11 +139,12 @@ class ArchiveStore:
     def _publish_validated(self, root, row):
         stage = self._stage(root, row)
         dest = checked_path(root, row["destination"])
-        if os.name == "nt" and stage is not None and not stage.exists() and self._matches(dest, row):
+        if (os.name == "nt" and stage is not None and not stage.exists()
+                and self._matches(dest, row, row["expected_size"])):
             if row["stage_inode"] == str(dest.stat().st_ino) and dest.stat().st_ino:
                 self._complete(root, row, dest)
                 return dest
-        if self._matches(stage, row):
+        if self._matches(stage, row, row["expected_size"]):
             # A new file appearing in a previously reserved slot must never be overwritten.
             while True:
                 try:
@@ -154,7 +156,8 @@ class ArchiveStore:
                 except FileExistsError:
                     if os.path.samefile(stage, dest):
                         break
-                    dest = dest.with_name(f"{dest.stem[:130]}-{uuid.uuid4().hex[:12]}.m4a")
+                    stem = FileManager.sanitize_filename(dest.stem, 205)
+                    dest = dest.with_name(f"{stem}-{uuid.uuid4().hex[:12]}.m4a")
                     self._update(root, row["object_key"], destination=str(dest.relative_to(root)),
                                  legacy_note="An occupied archive destination was preserved")
                 else:
@@ -170,7 +173,7 @@ class ArchiveStore:
         key = row["object_key"]
         if row["status"] == "verified":
             dest = checked_path(root, row["destination"])
-            if self._matches(dest, row):
+            if self._matches(dest, row, row["expected_size"]):
                 self._complete(root, row, dest)
                 return dest
             self._update(root, key, status="retry", error="Published audio is missing or damaged", retry_at=0)
@@ -187,7 +190,7 @@ class ArchiveStore:
         with self._db() as conn:
             verified = conn.execute("SELECT size,sha256 FROM archive_verified WHERE root=? AND object_key=?",
                                     (row["root"], row["object_key"])).fetchone()
-            if not verified:
+            if not verified or row["expected_size"] is not None and verified["size"] != row["expected_size"]:
                 return None
             other = conn.execute("""SELECT 1 FROM archive_verified WHERE root=? AND sha256=?
                 AND object_key<>? LIMIT 1""", (row["root"], verified["sha256"], row["object_key"])).fetchone()
@@ -218,7 +221,7 @@ class ArchiveStore:
                 (row["object_key"], row["root"], row["root"], row["object_key"])).fetchall()
         for old in copies:
             dest = checked_path(root, old["destination"])
-            if self._matches(dest, old):
+            if self._matches(dest, old, row["expected_size"]):
                 self._update(root, row["object_key"], sha256=old["sha256"], size=old["size"])
                 self._complete(root, row, dest)
                 return dest
@@ -234,6 +237,16 @@ class ArchiveStore:
         root = self._root(archive_root)
         with self._lock(key):
             with self._db() as conn:
+                if expected_size is None:
+                    known = conn.execute("""SELECT expected_size FROM archive_objects WHERE object_key=?
+                        AND expected_size IS NOT NULL ORDER BY last_verified DESC LIMIT 1""", (key,)).fetchone()
+                    expected_size = known[0] if known else None
+                else:
+                    # A changed source supersedes historical receipts at every previously used root.
+                    conn.execute("""UPDATE archive_objects SET status='retry',error='Source size changed',
+                        retry_at=0 WHERE object_key=? AND status='verified' AND size<>?""", (key, expected_size))
+                    conn.execute("""UPDATE archive_objects SET expected_size=?
+                        WHERE object_key=? AND expected_size IS NOT ?""", (expected_size, key, expected_size))
                 conn.execute("""INSERT INTO archive_objects
                     (root,object_key,account_id,host_id,meeting_id,file_id,recorded_date,topic,expected_size)
                     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(root,object_key)
@@ -299,8 +312,9 @@ class ArchiveStore:
         with self._db() as conn:
             keys = conn.execute("""SELECT object_key FROM archive_objects WHERE root=?
                 AND account_id=? AND host_id=?""", (name, account_id, host_id)).fetchall()
-            moved_roots = conn.execute("""SELECT a.* FROM archive_objects a WHERE a.root<>?
-                AND a.account_id=? AND a.host_id=? AND a.status='verified'
+            moved_roots = conn.execute("""SELECT a.* FROM archive_objects a JOIN archive_verified v
+                ON v.root=a.root AND v.object_key=a.object_key WHERE a.root<>?
+                AND a.account_id=? AND a.host_id=?
                 AND NOT EXISTS (SELECT 1 FROM archive_objects b WHERE b.root=? AND b.object_key=a.object_key)
                 GROUP BY a.object_key""", (name, account_id, host_id, name)).fetchall()
         for prior in moved_roots:
@@ -371,7 +385,7 @@ class ArchiveStore:
                 WHERE root=? AND status='verified'""", (name,)).fetchall()
             for key, stored in verified:
                 candidates = spellings.get(folded(stored), [])
-                if stored in candidates:
+                if not candidates or stored in candidates:
                     continue
                 old = checked_path(root, stored)
                 # A case-sensitive volume may contain multiple distinct names with the same folded form.
