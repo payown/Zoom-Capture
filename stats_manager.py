@@ -2,14 +2,16 @@
 
 import csv
 import io
+from collections import defaultdict
 import logging
 import os
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, timedelta
 from pathlib import Path
 
 from archive_store import ArchiveStore
+from runtime_check import configure_journal
 
 logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = Path(__file__).parent / "zoom_capture.db"
@@ -53,10 +55,11 @@ def _csv(headers, records):
 
 
 class StatsManager:
-    def __init__(self, db_path=DEFAULT_DB_PATH, archive_root=None):
+    def __init__(self, db_path=DEFAULT_DB_PATH, archive_root=None, attendance_config=None):
         self.db_path = Path(db_path)
         self._db_path = self.db_path
         self._archive_root = archive_root
+        self._attendance_config = attendance_config
         self._worker_root = None
 
     def sync_archive_status(self, root):
@@ -84,7 +87,7 @@ class StatsManager:
         fd = os.open(self.db_path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
         with self.connection() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
+            configure_journal(conn)
             conn.execute("BEGIN IMMEDIATE")
             cols = conn.execute("PRAGMA table_info(recordings)").fetchall()
             if cols and [r["name"] for r in cols if r["pk"]] == ["id"]:
@@ -93,8 +96,11 @@ class StatsManager:
                 )
                 conn.execute(f"CREATE TABLE recordings ({RECORDING_COLUMNS})")
                 names = ",".join(r["name"] for r in cols)
+                valid = "typeof(id)='text' AND length(trim(id))>0 AND typeof(account_id)='text' AND length(trim(account_id))>0"
+                conn.execute(f"""CREATE TABLE legacy_recording_exceptions AS
+                    SELECT rowid AS legacy_rowid,* FROM recordings_before_account_key WHERE NOT ({valid})""")
                 conn.execute(
-                    f"INSERT INTO recordings ({names}) SELECT {names} FROM recordings_before_account_key"
+                    f"INSERT INTO recordings ({names}) SELECT {names} FROM recordings_before_account_key WHERE {valid}"
                 )
                 conn.execute("DROP TABLE recordings_before_account_key")
             else:
@@ -126,6 +132,8 @@ class StatsManager:
             conn.execute("""CREATE TABLE IF NOT EXISTS attendance_snapshots (
                 account_id TEXT NOT NULL, meeting_id TEXT NOT NULL, collected_at TEXT NOT NULL,
                 PRIMARY KEY(account_id,meeting_id))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS legacy_import_report (
+                item INTEGER PRIMARY KEY, disposition TEXT NOT NULL, reason TEXT NOT NULL)""")
             for name, columns in (
                 ("account", "account_id"),
                 ("start", "recording_start"),
@@ -149,12 +157,12 @@ class StatsManager:
     def migrate_from_config(self, config_manager):
         """Merge valid historical hints idempotently, retaining all original JSON entries."""
         history = config_manager.load()["downloaded_recordings"]
-        skipped = migrated = 0
+        migrated = 0
+        candidates = defaultdict(list)
         with self.connection() as conn:
-            for entry in history:
-                if not isinstance(entry, dict):
-                    skipped += 1
-                    continue
+            conn.execute("DELETE FROM legacy_import_report")
+            for number, entry in enumerate(history, 1):
+                entry = entry if isinstance(entry, dict) else {}
                 account, rec, path, when = (
                     entry.get(k, "")
                     for k in (
@@ -166,11 +174,40 @@ class StatsManager:
                 )
                 if (
                     not all(isinstance(v, str) for v in (account, rec, path, when))
-                    or not account
-                    or not rec
+                    or not account.strip()
+                    or not rec.strip()
                 ):
-                    skipped += 1
+                    conn.execute(
+                        "INSERT INTO legacy_import_report VALUES(?,'invalid','Incomplete or invalid fields')",
+                        (number,),
+                    )
                     continue
+                candidates[account, rec].append((number, path, when))
+            for (account, rec), items in candidates.items():
+                old = conn.execute(
+                    "SELECT file_path,download_time FROM recordings WHERE account_id=? AND id=?",
+                    (account, rec),
+                ).fetchone()
+                paths = {p for _, p, _ in items if p}
+                times = {t for _, _, t in items if t}
+                if old:
+                    if old[0]:
+                        paths.add(old[0])
+                    if old[1]:
+                        times.add(old[1])
+                conflict = len(paths) > 1 or len(times) > 1
+                disposition, reason = (
+                    ("conflict", "Competing path or time hints")
+                    if conflict
+                    else ("accepted", "Historical hint only")
+                )
+                conn.executemany(
+                    "INSERT INTO legacy_import_report VALUES(?,?,?)",
+                    [(i, disposition, reason) for i, _, _ in items],
+                )
+                if conflict:
+                    continue
+                path, when = next(iter(paths), ""), next(iter(times), "")
                 cursor = conn.execute(
                     """INSERT INTO recordings(id,account_id,file_path,download_time)
                     VALUES(?,?,NULLIF(?,''),NULLIF(?,'')) ON CONFLICT(account_id,id) DO UPDATE SET
@@ -181,6 +218,9 @@ class StatsManager:
                     (rec, account, path, when),
                 )
                 migrated += cursor.rowcount
+            skipped = conn.execute(
+                "SELECT count(*) FROM legacy_import_report WHERE disposition!='accepted'"
+            ).fetchone()[0]
         if skipped:
             logger.warning(
                 "%d legacy archive entries need review and remain in configuration",
@@ -270,10 +310,35 @@ class StatsManager:
                 ).fetchone()
             )
 
+    @staticmethod
+    def _attendance_allowed(conn, account_id, meeting_id, settings):
+        if settings is None:
+            return True
+        if not settings["collect_participants"]:
+            return False
+        row = conn.execute(
+            """SELECT date(MIN(NULLIF(recording_start,''))) >= date('now',?)
+               FROM recordings WHERE account_id=? AND meeting_id=?""",
+            (f"-{settings['participant_retention_days']} days", account_id, meeting_id),
+        ).fetchone()
+        return bool(row[0])
+
+    def may_collect_participants(self, account_id, meeting_id):
+        if self._attendance_config is None:
+            return True
+        with self._attendance_config.attendance_policy() as settings, self.connection() as conn:
+            return self._attendance_allowed(conn, account_id, meeting_id, settings)
+
     def record_participants(self, meeting_id, participants, account_id=None):
-        with self.connection() as conn:
+        # The same interprocess lock that commits settings protects the policy
+        # check through SQLite commit. A fetch may have started under an older policy.
+        policy = self._attendance_config
+        guard = policy.attendance_policy() if policy is not None else nullcontext(None)
+        with guard as settings, self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             account_id = account_id or self._account_for(conn, "meeting_id", meeting_id)
+            if not self._attendance_allowed(conn, account_id, meeting_id, settings):
+                return False
             conn.execute(
                 "DELETE FROM meeting_participants WHERE account_id=? AND meeting_id=?",
                 (account_id, meeting_id),
@@ -299,6 +364,7 @@ class StatsManager:
                 "INSERT OR REPLACE INTO attendance_snapshots VALUES(?,?,CURRENT_TIMESTAMP)",
                 (account_id, meeting_id),
             )
+        return True
 
     def purge_participants(self, retention_days):
         if type(retention_days) is not int or not 1 <= retention_days <= 3650:
@@ -306,11 +372,17 @@ class StatsManager:
         with self.connection() as conn:
             for table in ("meeting_participants", "attendance_snapshots"):
                 conn.execute(
-                    f"""DELETE FROM {table} AS p WHERE date(COALESCE((
-                    SELECT MIN(NULLIF(recording_start,'')) FROM recordings r WHERE r.account_id=p.account_id
-                    AND r.meeting_id=p.meeting_id),p.collected_at)) < date('now',?)""",
+                    f"""DELETE FROM {table} AS p WHERE COALESCE((
+                    SELECT date(MIN(NULLIF(recording_start,''))) FROM recordings r WHERE r.account_id=p.account_id
+                    AND r.meeting_id=p.meeting_id),date(p.collected_at),'0001-01-01') < date('now',?)""",
                     (f"-{retention_days} days",),
                 )
+
+    def apply_attendance_retention(self, config):
+        guard = (self._attendance_config.attendance_policy() if self._attendance_config is not None
+                 else nullcontext(config.get_settings()))
+        with guard as policy:
+            self.purge_participants(policy.get("participant_retention_days", 30))
 
     def _rows(self, query, args=()):
         with self.connection() as conn:

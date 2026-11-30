@@ -48,11 +48,34 @@ def main(argv=None):
     )
     parser.add_argument(
         "command",
-        choices=["serve", "setup-code", "check-config", "scan-archive"],
+        choices=[
+            "serve",
+            "setup-code",
+            "check-config",
+            "scan-archive",
+            "backup-state",
+            "seal-backup",
+            "verify-backup",
+            "migration-report",
+            "check-runtime",
+        ],
         default="serve",
         nargs="?",
     )
+    parser.add_argument(
+        "--destination",
+        type=Path,
+        help="New private directory used only by backup-state",
+    )
     args = parser.parse_args(argv)
+    if (args.command == "backup-state") != (args.destination is not None):
+        parser.error(
+            "Provide --destination only with backup-state, and supply it for every backup-state operation."
+        )
+    if args.command == "check-runtime":
+        from runtime_check import main as check_runtime
+
+        parser.exit(check_runtime())
     directory = args.state_dir.resolve(strict=True)
     if not directory.is_dir():
         parser.error("State directory must exist.")
@@ -68,25 +91,88 @@ def main(argv=None):
 
     config_path = directory / "config.json"
     config = ConfigManager(config_path)
+    if args.command == "backup-state":
+        from state_backup import copy_backup
+
+        copy_backup(directory, args.destination)
+        print(
+            "Private state copy matches the quiesced source and has been sealed. Protect its manifest separately."
+        )
+        return
+    if args.command in ("seal-backup", "verify-backup"):
+        from state_backup import backup_manifest
+
+        backup_manifest(directory, seal=args.command == "seal-backup")
+        print(
+            "Backup files, SQLite integrity and encrypted account credentials verified."
+        )
+        return
     if args.command == "setup-code":
+        if not config_path.exists() and (
+            (directory / "zoom_capture.db").exists()
+            or (directory / ".zoom-capture-secrets" / "credentials.key").exists()
+        ):
+            parser.error(
+                "Existing state is missing configuration. Restore the matching backup first."
+            )
         if config_path.exists() and config.get_auth():
             parser.exit(1, "Dashboard owner is already enrolled.\n")
         print(bootstrap_token(directory))
         return
     if args.command == "check-config":
+        if not config_path.is_file():
+            from config_manager import ConfigError
+
+            raise ConfigError(
+                "Config is missing. Inspect the backup or initialize a fresh private installation."
+            )
+        config.verify_database()
         config.ensure_config_exists()
         config.get_accounts()
         signing_key(directory)
         print("Configuration and credential keys verified.")
         return
+    if args.command == "migration-report":
+        import sqlite3
+        from contextlib import closing
+
+        with closing(
+            sqlite3.connect(
+                (directory / "zoom_capture.db").as_uri() + "?mode=ro", uri=True
+            )
+        ) as db:
+            for state, count in db.execute(
+                "SELECT disposition, count(*) FROM legacy_import_report GROUP BY disposition"
+            ):
+                print(f"Legacy configuration items {state}: {count}")
+            for item, reason in db.execute(
+                "SELECT item,reason FROM legacy_import_report WHERE disposition!='accepted' ORDER BY item"
+            ):
+                print(f"Review config history item {item}: {reason}")
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='legacy_recording_exceptions'"
+            ).fetchone():
+                for (row,) in db.execute(
+                    "SELECT legacy_rowid FROM legacy_recording_exceptions ORDER BY legacy_rowid"
+                ):
+                    print(
+                        f"Review preserved legacy database row {row}: missing recording or account identity"
+                    )
+        return
     if args.command == "scan-archive":
         from archive_store import ArchiveStore
+        from runtime_check import configure_journal
+        import sqlite3
+        from contextlib import closing
 
         path = config.get_settings()["base_archive_path"]
         if not path:
             parser.error("Set an archive directory before scanning.")
-        count = ArchiveStore(directory / "zoom_capture.db").scan(path)
-        print(f"Indexed {count} archive files.")
+        config.verify_database()
+        with closing(sqlite3.connect(directory / "zoom_capture.db")) as db:
+            configure_journal(db)
+        store = ArchiveStore(directory / "zoom_capture.db")
+        print(f"Indexed {store.scan(path)} archive files.")
         return
 
     from app import create_app
@@ -94,6 +180,7 @@ def main(argv=None):
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
+
     def terminate(signum, frame):
         raise KeyboardInterrupt
 
@@ -101,7 +188,10 @@ def main(argv=None):
     try:
         old_mask = os.umask(0o077)
         try:
-            app = create_app(config_path=config_path, db_path=directory / "zoom_capture.db")
+            app = create_app(
+                config_path=config_path,
+                db_path=directory / "zoom_capture.db",
+            )
             serve_dashboard(app)
         finally:
             os.umask(old_mask)
@@ -110,4 +200,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    from config_manager import ConfigError
+
+    try:
+        main()
+    except ConfigError as error:
+        raise SystemExit(str(error)) from None

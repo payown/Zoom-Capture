@@ -1,13 +1,17 @@
 """Validated JSON configuration with cross-process read/modify/write transactions."""
 
 import copy
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -16,6 +20,7 @@ from filelock import FileLock
 from tzlocal import get_localzone_name
 
 from runtime_secrets import encryption_key
+from runtime_check import configure_journal
 
 CONFIG_PATH = Path(__file__).parent / "config.json"
 DEFAULT_CONFIG = {
@@ -113,8 +118,9 @@ def _validate(config):
 
 
 class ConfigManager:
-    def __init__(self, config_path: Path = CONFIG_PATH):
+    def __init__(self, config_path: Path = CONFIG_PATH, db_path=None):
         self._config_path = Path(config_path)
+        self._database_path = Path(db_path) if db_path else self._config_path.with_name("zoom_capture.db")
         self._lock = FileLock(str(self._config_path) + ".lock", timeout=15)
         self._fernet = None
 
@@ -157,6 +163,8 @@ class ConfigManager:
         defaults = copy.deepcopy(DEFAULT_CONFIG)
         defaults["timezone"] = get_localzone_name() or "UTC"
         if not self._config_path.exists():
+            if self._database_path.exists() or (self._config_path.parent / ".zoom-capture-secrets" / "credentials.key").exists():
+                raise ConfigError("Configuration is missing from existing state. Restore the matching backup before starting.")
             self._write(defaults)
             return defaults
         try:
@@ -192,11 +200,13 @@ class ConfigManager:
 
     def _encrypted(self, config):
         result = copy.deepcopy(config)
+        # Check all existing ciphertext before generating any new key for legacy plaintext.
+        for acct in result["accounts"]:
+            if acct["client_secret"].startswith("enc:"):
+                self._decrypt_account(acct)
         for acct in result["accounts"]:
             value = acct["client_secret"]
-            if value.startswith("enc:"):
-                self._decrypt_account(acct)
-            else:
+            if not value.startswith("enc:"):
                 acct["client_secret"] = (
                     "enc:" + self._cipher().encrypt(value.encode()).decode()
                 )
@@ -209,9 +219,101 @@ class ConfigManager:
             if encrypted != config:
                 self._write(encrypted)
 
+    def verify_database(self, *, bind=False, offline_snapshot=False):
+        """Detect split restores. A pending digest makes first binding restartable."""
+        with self._lock:
+            config = self._read()
+            identity = config.get("installation_id")
+            populated = bool(
+                config["accounts"]
+                or config["downloaded_recordings"]
+                or config.get("auth")
+            )
+            if identity is not None and (
+                not isinstance(identity, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", identity)
+            ):
+                raise ConfigError(
+                    "Invalid installation identity. Restore the matching configuration."
+                )
+            if not self._database_path.exists():
+                if identity or populated:
+                    raise ConfigError(
+                        "The matching installation database is missing. Restore it before starting."
+                    )
+                if not bind:
+                    return
+                fd = os.open(
+                    self._database_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                )
+                os.close(fd)
+            uri = self._database_path.absolute().as_uri()
+            if not bind:
+                uri += "?mode=ro&immutable=1" if offline_snapshot else "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
+                if populated and not identity:
+                    columns = {
+                        column[1]
+                        for column in db.execute("PRAGMA table_info(recordings)")
+                    }
+                    if not {"id", "account_id", "meeting_id"}.issubset(columns):
+                        raise ConfigError(
+                            "Historical configuration requires its original recordings database. Restore the complete backup."
+                        )
+                if bind:
+                    configure_journal(db)
+                    db.execute("""CREATE TABLE IF NOT EXISTS installation_binding (
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL,
+                        pending_config_sha256 TEXT)""")
+                exists = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='installation_binding'"
+                ).fetchone()
+                row = (
+                    db.execute(
+                        "SELECT identity,pending_config_sha256 FROM installation_binding WHERE singleton=1"
+                    ).fetchone()
+                    if exists
+                    else None
+                )
+                if identity and (not row or row[0] != identity):
+                    raise ConfigError(
+                        "Configuration and database belong to different installations. Restore a matching set."
+                    )
+                if not identity:
+                    digest = hashlib.sha256(self._config_path.read_bytes()).hexdigest()
+                    if row and row[1] != digest:
+                        raise ConfigError(
+                            "Configuration does not match the bound database. Restore the matching set."
+                        )
+                    if not bind:
+                        return
+                    identity = row[0] if row else uuid.uuid4().hex
+                    if not row:
+                        with db:
+                            db.execute(
+                                "INSERT INTO installation_binding VALUES(1,?,?)",
+                                (identity, digest),
+                            )
+                    self._write(config | {"installation_id": identity})
+                if bind and (not row or row[1] is not None):
+                    with db:
+                        db.execute(
+                            "UPDATE installation_binding SET pending_config_sha256=NULL WHERE singleton=1"
+                        )
+
     def load(self):
         with self._lock:
             return self._read()
+
+    @contextmanager
+    def attendance_policy(self):
+        """Hold the settings lock until an attendance write or purge commits."""
+        with self._lock:
+            config = self._read()
+            yield {
+                key: config[key]
+                for key in ("collect_participants", "participant_retention_days")
+            }
 
     def save(self, config):
         """Import a complete configuration snapshot. Ordinary edits use locked mutations."""

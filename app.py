@@ -64,6 +64,10 @@ class TransportSessionInterface(SecureCookieSessionInterface):
 def create_app(config_path=None, db_path=None, secret_key=None, testing=False):
     config_path = Path(config_path or CONFIG_PATH).resolve()
     db_path = Path(db_path or DEFAULT_DB_PATH).resolve()
+    config = ConfigManager(config_path, db_path)
+    config.verify_database()
+    config.ensure_config_exists()
+    config.verify_database(bind=True)
     app = Flask(__name__)
     app.config.update(
         SECRET_KEY=secret_key or signing_key(config_path.parent),
@@ -77,8 +81,6 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False):
         TESTING=testing,
     )
     app.session_interface = TransportSessionInterface()
-    config = ConfigManager(config_path)
-    config.ensure_config_exists()
     stats = StatsManager(
         db_path, archive_root=lambda: config.get_settings()["base_archive_path"]
     )
