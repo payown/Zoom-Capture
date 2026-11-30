@@ -26,6 +26,15 @@ def is_alias(path):
         getattr(mode, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def checked_root(path):
+    root = Path(path)
+    if not root.is_absolute() or ".." in root.parts:
+        raise ArchivePathError("Configure an absolute archive directory without parent references")
+    if any(is_alias(part) for part in (root, *root.parents)) or not root.is_dir():
+        raise ArchivePathError("Configured archive storage is unavailable or contains a link or junction")
+    return root
+
+
 def checked_path(root, relative):
     """Reject link/junction traversal in the service-owned archive tree."""
     rel = Path(relative)
@@ -73,9 +82,7 @@ class FileManager:
         return value
 
     def ensure_directory(self, recording_date: date, account_name: str) -> Path:
-        root = self._base_path
-        if is_alias(root) or not root.is_dir():
-            raise ArchivePathError("Configured archive directory is unavailable or is a link")
+        root = checked_root(self._base_path)
         target = root
         for part in (recording_date.strftime("%Y%m%d"), self.sanitize_filename(account_name, 80)):
             parent = target

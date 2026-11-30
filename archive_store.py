@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import closing, contextmanager
 from datetime import date
@@ -13,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from file_manager import (ArchivePathError, FileManager, FileValidationError,
-                          checked_path, checksum, is_alias, sync_directory)
+                          checked_path, checked_root, checksum, is_alias, sync_directory)
 
 
 SCHEMA = """
@@ -61,9 +62,7 @@ class ArchiveStore:
         return os.path.normcase(str(Path(root).absolute()))
 
     def _root(self, root):
-        path = Path(root).absolute()
-        if is_alias(path) or not path.is_dir():
-            raise ArchivePathError("Configured archive storage is unavailable or is a link")
+        path = checked_root(root)
         info = path.stat()
         marker = (str(info.st_dev), str(info.st_ino))
         with self._db() as conn:
@@ -349,19 +348,39 @@ class ArchiveStore:
         root = self._root(archive_root)
         name = self._root_name(root)
         entries = []
+        spellings = {}
+        root_device = root.stat().st_dev
+        def folded(text):
+            return unicodedata.normalize("NFC", text).casefold()
         def failed(error):
             raise error
         for current, dirs, names in os.walk(root, followlinks=False, onerror=failed):
             directory = Path(current)
             dirs[:] = [d for d in dirs if not is_alias(directory / d)
-                       and (directory / d).stat().st_dev == root.stat().st_dev]
+                       and (directory / d).stat().st_dev == root_device]
             for filename in names:
                 path = directory / filename
                 if filename.lower().endswith(".m4a") and not is_alias(path) and path.is_file():
-                    entries.append((name, str(path.relative_to(root)), path.stat().st_size))
+                    relative = str(path.relative_to(root))
+                    entries.append((name, relative, path.stat().st_size))
+                    spellings.setdefault(folded(relative), []).append(relative)
         with self._db() as conn:
             conn.execute("DELETE FROM archive_inventory WHERE root=?", (name,))
             conn.executemany("INSERT INTO archive_inventory VALUES(?,?,?)", entries)
+            verified = conn.execute("""SELECT object_key,destination FROM archive_objects
+                WHERE root=? AND status='verified'""", (name,)).fetchall()
+            for key, stored in verified:
+                candidates = spellings.get(folded(stored), [])
+                if stored in candidates:
+                    continue
+                old = checked_path(root, stored)
+                # A case-sensitive volume may contain multiple distinct names with the same folded form.
+                # Only adopt the observed spelling when both entries address the very same file.
+                matches = [p for p in candidates if old.exists() and old.samefile(checked_path(root, p))]
+                if len(matches) == 1:
+                    for table in ("archive_objects", "archive_verified"):
+                        conn.execute(f"UPDATE {table} SET destination=? WHERE root=? AND object_key=?",
+                                     (matches[0], name, key))
             conn.execute("UPDATE archive_roots SET scanned=? WHERE root=?", (time.time(), name))
         return len(entries)
 

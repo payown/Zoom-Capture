@@ -160,3 +160,46 @@ class RecoveryTests(unittest.TestCase):
             self.store.scan(self.root)
         self.assertEqual(self.store.summary(self.root)["last_scan"], earlier)
         self.assertEqual(self.store.summary(self.root)["legacy_count"], 1)
+
+    def test_case_only_rename_on_case_insensitive_volume_is_still_owned(self):
+        original = capture(self.store, self.root, self.writer)[1]
+        renamed = original.with_name(original.name.upper())
+        if not renamed.exists():
+            self.skipTest("Fixture volume is case-sensitive")
+        original.rename(renamed)
+        self.store.scan(self.root)
+        self.assertEqual(self.store.summary(self.root)["legacy_count"], 0)
+        self.assertEqual(self.store.list_objects(self.root)[0]["destination"], str(renamed.relative_to(self.root)))
+
+    def test_root_below_linked_parent_refused_even_if_leaf_is_regular(self):
+        with patch("file_manager.is_alias", side_effect=lambda p: p == self.work):
+            with self.assertRaises(ArchivePathError):
+                capture(self.store, self.root, self.writer)
+        self.writer.assert_not_called()
+
+    def test_changed_source_size_survives_restart_relocation_and_retry(self):
+        size = self.audio.stat().st_size
+        def run(store, root, expected, write):
+            return store.capture("a","h","m","changed",root,"Team",date(2024,1,1),
+                                 "Test",expected,write)
+        _, old = run(self.store, self.root, size, self.writer)
+        with self.assertRaises(OSError):
+            run(self.store,self.root,size+8,Mock(side_effect=OSError("offline")))
+        self.store.scan(self.root)
+        self.store.reconcile(self.root,"a","h")
+        self.assertEqual(self.store.list_objects(self.root)[0]["status"], "retry")
+        second = self.work / "new-root"
+        copy = second / old.relative_to(self.root)
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(old.read_bytes())
+        self.store.scan(second)
+        self.store.reconcile(second,"a","h")
+        entries = self.store.list_objects(second)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["status"], "retry")
+        updated = self.audio.read_bytes() + bytes.fromhex("0000000866726565")
+        outcome, new = run(self.store,second,size+8,lambda p: p.write_bytes(updated))
+        self.assertEqual(outcome,"downloaded")
+        self.assertNotEqual(copy,new)
+        self.assertEqual(copy.read_bytes(), self.audio.read_bytes())
+        self.assertEqual(new.read_bytes(), updated)
