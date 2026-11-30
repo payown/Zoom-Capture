@@ -1,6 +1,7 @@
 """Synthetic checks for unattended ownership, scheduler lifecycle and run history."""
 
 import multiprocessing
+import os
 import tempfile
 import threading
 import unittest
@@ -131,6 +132,32 @@ class RuntimeTests(unittest.TestCase):
         ident = self.worker.run_now()
         self.worker.wait_for_jobs()
         self.assertEqual(self.worker.get_status(ident)["selected_run"]["state"], "partial")
+
+    def test_unexpected_daily_or_rotated_log_attachment_is_preserved(self):
+        now = datetime(2025, 1, 1, 23, 59, tzinfo=timezone.utc)
+        job = empty_result("manual", [])
+        job.update(end_time=now.isoformat(), state="success")
+        folder = self.root / "logs"
+        folder.mkdir()
+        original_lstat = Path.lstat
+        with patch("worker_runtime.now_utc", return_value=now):
+            for name in ("zoom_archival_20250101.log", "zoom_archival_20250101.log.1"):
+                with self.subTest(name=name):
+                    attached = folder / name
+                    attached.write_bytes(b"keep these bytes")
+
+                    def two_names(path):
+                        info = original_lstat(path)
+                        if path != attached:
+                            return info
+                        fields = list(info)
+                        fields[3] = 2  # st_nlink, even on hosts that prevent link creation.
+                        return os.stat_result(fields)
+
+                    with patch.object(Path, "lstat", two_names):
+                        with self.assertRaises(OSError):
+                            self.worker._write_log(job, folder)
+                    self.assertEqual(attached.read_bytes(), b"keep these bytes")
 
     def test_busy_clock_dispatches_once_after_manual_completion(self):
         self.worker.run_now()

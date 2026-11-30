@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import secrets
-import stat
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -34,6 +33,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from config_manager import AccountNameConflict, ConfigError, ConfigManager, CONFIG_PATH
 from file_manager import is_alias
+from log_storage import open_log_file
 from scheduler import SchedulerService
 from stats_manager import StatsManager, DEFAULT_DB_PATH
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
@@ -714,33 +714,6 @@ def log_file_for(log_date):
     return target
 
 
-def open_log(path):
-    # A rotated/replaced entry must still refer to the file descriptor being served.
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
-    with_parent = path.parent
-    if not safe_directory(str(with_parent)) or is_alias(path):
-        abort(403)
-    fd = os.open(path, flags)
-    try:
-        actual = os.fstat(fd)
-        if (
-            not stat.S_ISREG(actual.st_mode)
-            or not safe_directory(str(with_parent))
-            or is_alias(path)
-            or not os.path.samestat(actual, path.lstat())
-        ):
-            abort(403)
-        return os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 @web.route("/api/logs/<log_date>", methods=["GET"])
 def api_get_log(log_date):
     """Return log file content for a given date (YYYYMMDD)."""
@@ -754,7 +727,7 @@ def api_get_log(log_date):
         i for i in range(1, 11) if base.with_name(base.name + f".{i}").is_file()
     ]
     try:
-        with open_log(target) as stream:
+        with open_log_file(target) as stream:
             stat = os.fstat(stream.fileno())
             version = f"{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}"
             if request.args.get("known") == version:
@@ -767,6 +740,8 @@ def api_get_log(log_date):
             raw = stream.read(end - start)
     except FileNotFoundError:
         return jsonify(content=None, date=log_date, rotations=rotations)
+    except OSError:
+        return jsonify(error="Log is unavailable. Check directory permissions and storage."), 403
     if start and b"\n" in raw[:-1]:
         cut = raw.index(b"\n") + 1
         start += cut
@@ -789,9 +764,11 @@ def api_download_log(log_date):
         abort(404)
 
     try:
-        stream = open_log(log_file)
+        stream = open_log_file(log_file)
     except FileNotFoundError:
         abort(404)
+    except OSError:
+        abort(403)
     try:
         return send_file(
             stream,

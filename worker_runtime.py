@@ -2,7 +2,6 @@
 
 import json
 import logging
-from logging.handlers import RotatingFileHandler
 import sqlite3
 import threading
 import uuid
@@ -13,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 from filelock import FileLock, Timeout
 from tzlocal import get_localzone_name
+
+from log_storage import DailyLogHandler, log_directory
 
 logger = logging.getLogger(__name__)
 
@@ -378,14 +379,14 @@ class WorkerRuntime:
     def _write_log(job, folder):
         if not folder:
             return
-        log_dir = Path(folder)
-        log_dir.mkdir(parents=True, exist_ok=True)
+        log_dir = log_directory(folder, create=True)
         path = log_dir / ("zoom_archival_" + now_utc().strftime("%Y%m%d") + ".log")
-        handler = RotatingFileHandler(
-            path, maxBytes=10 * 1024 * 1024, backupCount=10, encoding="utf-8"
+        handler = DailyLogHandler(
+            path, maxBytes=10 * 1024 * 1024, backupCount=10, encoding="utf-8", delay=True
         )
         # logging.Handler.emit normally swallows disk-full errors via handleError.
         try:
+            handler.check_rotation()
             lines = [
                 f"{job['end_time']} job={job['job_id']} {job['state']} "
                 f"downloaded={job['recordings_downloaded']} verified={job['recordings_skipped']}"

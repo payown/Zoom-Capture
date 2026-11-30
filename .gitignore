@@ -36,6 +36,7 @@ Thumbs.db
 *.m4a
 *.part
 *.log
+*.log.[0-9]*
 logs/
 archive/
 .venv-remediation/
