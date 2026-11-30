@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+from filelock import FileLock
+
 PROJECT = Path(__file__).resolve().parents[1]
 
 
@@ -28,9 +30,15 @@ class LocalServiceHTTPTests(unittest.TestCase):
                 if not k.startswith(("ZOOM_", "FLASK_"))
             }
             env["ZOOM_CAPTURE_PORT"] = str(port)
+            executable = sys.executable
+            if os.name == "nt" and sys.prefix != sys.base_prefix:
+                # Use CPython's Windows multiprocessing launch convention. Terminating
+                # the venv redirector alone can leave the actual HTTP worker alive.
+                executable = sys._base_executable
+                env["__PYVENV_LAUNCHER__"] = sys.executable
             child = subprocess.Popen(
                 [
-                    sys.executable,
+                    executable,
                     "-B",
                     str(PROJECT / "service.py"),
                     "--state-dir",
@@ -75,3 +83,5 @@ class LocalServiceHTTPTests(unittest.TestCase):
                     child.kill()
                     child.wait(timeout=5)
                 child.stderr.close()
+                with FileLock(str(directory / "zoom_capture.db.scheduler.lock"), timeout=2):
+                    pass
