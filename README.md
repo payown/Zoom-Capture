@@ -1,104 +1,23 @@
 # Zoom Capture
 
-Flask-based web app that automatically archives Zoom cloud recordings on a configurable schedule. Supports multiple Zoom accounts via Server-to-Server OAuth, organizes downloads by date, and provides a web dashboard for managing accounts, viewing logs, and browsing archived recordings.
+Zoom Capture archives M4A cloud recordings from selected hosts across Zoom accounts. The Flask dashboard manages credentials, hosts and scheduling, reports account and host outcomes, and browses the archive inventory. SQLite tracks discovery, retries and verified files. An unpublished or invalid transfer cannot replace an existing archive file.
 
-## Requirements
+## Install and start
 
-- **Python 3.10+**
-- **Zoom Account** with admin or owner access
-- **Zoom Server-to-Server OAuth App** — see [ZOOM_SETUP.md](ZOOM_SETUP.md) for step-by-step instructions
-- Sufficient disk space for storing audio recordings (M4A format)
+1. Install CPython 3.12 or 3.13 and a maintained FFmpeg build with the MOV demuxer and an AAC decoder. Ensure the service identity can execute FFmpeg. Create a virtual environment and run `python -m pip install -r requirements.txt` in it.
+2. Prepare a private local state directory and a separate writable archive directory. On POSIX, the service user must own the state directory with mode 0700. On Windows, limit the inherited ACL to the service identity and designated administrators. Use the canonical path to a stable archive volume. SQLite and lock files belong on local storage. Existing installations should follow the [migration guide](docs/remediation/MIGRATION-GUIDE.md).
+3. Run `python service.py --state-dir <private-directory> setup-code` on the service computer. Run `python service.py --state-dir <private-directory> serve` using the same identity. The dashboard listens on loopback port 5000. Complete setup at [the local dashboard](http://127.0.0.1:5000) with the displayed code and a private passphrase.
+4. Configure archive and log paths, scheduling time, IANA time zone and reconciliation windows in Settings. Add an account, choose its intended recording hosts, and test its connection. Activate the read scopes required for your coverage. [Zoom setup](ZOOM_SETUP.md)
+5. Make a small manual run against your staging account. Review coverage, errors and verified files before enabling unattended production use. [Staging acceptance](docs/remediation/PRODUCTION-VALIDATION.md)
 
-### Zoom API Scopes
+The default recent window is seven UTC dates. A rotating historical sweep revisits earlier dates within a configurable horizon, initially 365 days. A manual date run covers that UTC meeting date. Archive folders use the recording segment's UTC date. Filenames retain the topic and add an identity suffix. Ambiguous legacy files remain in place and appear as unidentified inventory entries.
 
-Your Zoom S2S OAuth app needs the following scopes:
+## Operating the service
 
-| Scope | Purpose |
-|-------|---------|
-| `cloud_recording:read:list_user_recordings` | List recordings for a user |
-| `cloud_recording:read:list_recording_files` | Access recording file download URLs |
-| `user:read:user` | Connection testing |
+The supported entry point owns a local Waitress server and one coordinated scheduler. Service templates for [systemd](services/zoom-archival.service) and [launchd](services/zoom-archival.plist) assume a dedicated service user. A remote dashboard requires a configured TLS reverse proxy. Keep environment files, secret keys, SQLite sidecars, backups, logs and recordings outside version control. [Configuration and recovery](docs/remediation/MIGRATION-GUIDE.md)
 
-## Setup
+Stop scheduling pauses automatic dispatch. Current work can finish. Start scheduling resumes it. A partial job, a permission error and an empty successful search have distinct outcomes. The Archive page shows the most recent indexed inventory. `python service.py --state-dir <private-directory> scan-archive` refreshes the physical inventory without claiming ownership of legacy media.
 
-1. **Clone the repository**
+## Development and validation
 
-   ```bash
-   git clone https://github.com/payown/Zoom-Capture.git
-   cd Zoom-Capture
-   ```
-
-2. **Create a virtual environment** (recommended)
-
-   ```bash
-   python -m venv venv
-   source venv/bin/activate        # Linux/macOS
-   venv\Scripts\activate           # Windows
-   ```
-
-3. **Install dependencies**
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-   This installs:
-   - **Flask** — web framework
-   - **APScheduler** — background job scheduling
-   - **requests** — HTTP client for the Zoom API
-   - **mutagen** — M4A file validation
-   - **filelock** — thread-safe config file access
-
-4. **Create your Zoom S2S OAuth app**
-
-   Follow the instructions in [ZOOM_SETUP.md](ZOOM_SETUP.md) to create an app and obtain your Account ID, Client ID, and Client Secret.
-
-## Running
-
-Start the application:
-
-```bash
-python app.py
-```
-
-The web dashboard will be available at **http://localhost:5000**.
-
-### First-Time Configuration
-
-1. Open the dashboard and go to **Settings**.
-2. Set the **Archive Path** — the directory where recordings will be saved.
-3. Set the **Log Path** — the directory for daily log files.
-4. Set the **Run Time** — the daily time (24-hour format) when the scheduler automatically downloads new recordings.
-5. Go to **Accounts** and click **Add Account** to enter your Zoom S2S OAuth credentials.
-6. Use **Test Connection** to verify your credentials work.
-
-### Dashboard Features
-
-- **Dashboard** — overview of scheduler status, account count, and archive stats
-- **Accounts** — add, edit, enable/disable, test, and delete Zoom accounts
-- **Settings** — configure archive path, log path, and daily run time
-- **Logs** — view and download daily log files, filter by errors/warnings
-- **Manual Run** — trigger downloads on demand for specific dates or all available recordings
-
-### Running as a Service
-
-Service configuration files are included for running Zoom Capture as a background service:
-
-- **Linux (systemd):** `services/zoom-archival.service`
-- **macOS (launchd):** `services/zoom-archival.plist`
-
-## Project Structure
-
-```
-├── app.py                 # Flask application and API routes
-├── config_manager.py      # Thread-safe config with file locking
-├── scheduler.py           # APScheduler-based download job
-├── zoom_api.py            # Zoom S2S OAuth client
-├── file_manager.py        # File download, validation, and organization
-├── requirements.txt       # Python dependencies
-├── config.json            # Local config (git-ignored, contains credentials)
-├── templates/             # Jinja2 HTML templates
-├── static/                # CSS and JavaScript
-├── services/              # systemd and launchd service files
-└── ZOOM_SETUP.md          # Zoom OAuth app setup guide
-```
+Use a disposable environment, install `requirements-dev.txt`, ensure FFmpeg is on PATH, and run `python -B -m unittest discover -s tests`. The permanent suite uses fabricated credentials, generated audio, temporary state and controlled Zoom responses. For keyboard and accessibility checks, install the test packages with `npm ci --ignore-scripts`, install Chromium with `npx playwright install chromium` and run `npm run test:browser`. The browser test uses the active Python environment or BROWSER_TEST_PYTHON. Historical characterizations belong to the original baseline and deliberately demonstrate defects. [Corrected test results](docs/remediation/TEST-RESULTS.md) · [Findings tracker](docs/remediation/FINDINGS-STATUS.md)
