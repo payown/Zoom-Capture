@@ -94,8 +94,6 @@ def main(argv=None):
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
     )
-    app = create_app(config_path=config_path, db_path=directory / "zoom_capture.db")
-
     def terminate(signum, frame):
         raise KeyboardInterrupt
 
@@ -103,6 +101,7 @@ def main(argv=None):
     try:
         old_mask = os.umask(0o077)
         try:
+            app = create_app(config_path=config_path, db_path=directory / "zoom_capture.db")
             serve_dashboard(app)
         finally:
             os.umask(old_mask)
