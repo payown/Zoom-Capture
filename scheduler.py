@@ -15,6 +15,8 @@ from apscheduler.triggers.cron import CronTrigger
 from config_manager import ConfigManager
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
 from file_manager import FileManager, FileValidationError
+from stats_manager import StatsManager
+from stats_collector import StatsCollector
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +75,10 @@ class DownloadResult:
 class SchedulerService:
     """Manages the APScheduler BackgroundScheduler and download job logic."""
 
-    def __init__(self, config_manager: ConfigManager):
+    def __init__(self, config_manager: ConfigManager,
+                 stats_manager: Optional[StatsManager] = None):
         self._config = config_manager
+        self._stats = stats_manager
         self._scheduler = BackgroundScheduler(daemon=True)
         self._status_lock = threading.Lock()
         self._status = {
@@ -236,7 +240,7 @@ class SchedulerService:
                     )
                     client.authenticate()
 
-                    # Collect audio files across all date ranges
+                    # Collect meetings and audio files across all date ranges
                     all_audio_files = []
                     consecutive_empty = 0
                     for from_date, to_date in date_ranges:
@@ -251,12 +255,34 @@ class SchedulerService:
                                     "listing recordings"
                                 )
 
-                        audio_files = client.get_audio_recordings(
-                            from_date, to_date
-                        )
+                        # Get full meeting data and store metadata
+                        meetings = client.list_recordings(from_date, to_date)
+
+                        if self._stats:
+                            for meeting in meetings:
+                                self._stats.record_meeting_data(meeting, acct_id)
+
+                        # Extract M4A audio files for download
+                        audio_files = []
+                        for meeting in meetings:
+                            topic = meeting.get("topic", "Untitled Meeting")
+                            mid = meeting.get("uuid", meeting.get("id", ""))
+                            rec_start = meeting.get("start_time", "")
+                            for rec_file in meeting.get("recording_files", []):
+                                if rec_file.get("file_type", "").upper() == "M4A":
+                                    audio_files.append({
+                                        "recording_id": rec_file.get("id", ""),
+                                        "meeting_id": mid,
+                                        "meeting_topic": topic,
+                                        "recording_start": rec_start,
+                                        "download_url": rec_file.get("download_url", ""),
+                                        "file_size": rec_file.get("file_size", 0),
+                                        "file_type": "M4A",
+                                    })
+
                         all_audio_files.extend(audio_files)
 
-                        if download_all and not audio_files:
+                        if download_all and not meetings:
                             consecutive_empty += 1
                             logger.info(
                                 "No recordings for %s in %s - %s "
@@ -273,6 +299,20 @@ class SchedulerService:
                                 break
                         elif download_all:
                             consecutive_empty = 0
+
+                    # Collect participant data if stats are enabled
+                    if self._stats and all_audio_files:
+                        try:
+                            collector = StatsCollector(client, self._stats)
+                            meeting_ids = list({f["meeting_id"] for f in all_audio_files
+                                                if f.get("meeting_id")})
+                            with self._status_lock:
+                                self._status["current_operation"] = "collecting participant data"
+                            collector.collect_participants_for_meetings(meeting_ids)
+                        except Exception as e:
+                            # Participant collection is best-effort; don't fail the download
+                            logger.warning("Participant collection failed for %s: %s",
+                                           acct_name, e)
 
                     if not all_audio_files:
                         logger.info("No recordings found for %s",
@@ -291,7 +331,12 @@ class SchedulerService:
                             continue
 
                         # Skip if already downloaded previously
-                        if self._config.is_recording_downloaded(rec_id):
+                        already_downloaded = (
+                            self._stats.is_recording_downloaded(rec_id)
+                            if self._stats
+                            else self._config.is_recording_downloaded(rec_id)
+                        )
+                        if already_downloaded:
                             logger.info("Skipping already-downloaded recording %s",
                                         rec_id)
                             result.recordings_skipped += 1
@@ -348,10 +393,13 @@ class SchedulerService:
                                     # Don't retry validation failures
                                     break
 
-                                # Success
-                                self._config.mark_recording_downloaded(
-                                    rec_id, acct_id, str(target_path)
-                                )
+                                # Success — track in stats DB if available, else config
+                                if self._stats:
+                                    self._stats.record_download(rec_id, str(target_path))
+                                else:
+                                    self._config.mark_recording_downloaded(
+                                        rec_id, acct_id, str(target_path)
+                                    )
                                 session_downloaded_ids.add(rec_id)
                                 result.recordings_downloaded += 1
                                 downloaded = True

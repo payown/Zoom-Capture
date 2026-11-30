@@ -83,6 +83,21 @@
     </div>
 </div>
 
+<!-- Quick Stats -->
+<div class="card mb-4">
+    <div class="card-body d-flex justify-content-between align-items-center">
+        <div>
+            <h6 class="card-subtitle mb-1 text-muted">Recording Stats</h6>
+            <span id="dashStatMeetings">--</span> meetings |
+            <span id="dashStatHours">--</span> hours recorded |
+            <span id="dashStatDownloaded">--</span> downloaded
+        </div>
+        <a href="/stats" class="btn btn-sm btn-outline-primary">
+            <i class="bi bi-bar-chart-line"></i> View All Stats
+        </a>
+    </div>
+</div>
+
 <!-- Current Operation (shown when running) -->
 <div class="card mb-4 d-none" id="currentOperation">
     <div class="card-body">
@@ -162,6 +177,13 @@
             showToast('Failed to ' + action + ' scheduler: ' + err.message, 'danger');
         });
     }
+
+    // Load quick stats
+    apiFetch('/api/stats/summary').then(data => {
+        document.getElementById('dashStatMeetings').textContent = data.total_meetings.toLocaleString();
+        document.getElementById('dashStatHours').textContent = Math.round(data.total_duration_minutes / 60).toLocaleString();
+        document.getElementById('dashStatDownloaded').textContent = data.total_downloaded.toLocaleString();
+    }).catch(() => {});
 
     // Initial check
     checkStatus();

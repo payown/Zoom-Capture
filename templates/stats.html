@@ -1,0 +1,455 @@
+{% extends "base.html" %}
+{% block title %}Statistics - Zoom Capture{% endblock %}
+
+{% block content %}
+<h2 class="mb-4">Statistics</h2>
+
+<!-- Summary Cards -->
+<div class="row g-4 mb-4" id="summaryCards">
+    <div class="col-md-6 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="card-subtitle mb-2 text-muted">Total Meetings</h6>
+                <p class="h3 mb-0" id="totalMeetings">--</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="card-subtitle mb-2 text-muted">Total Hours</h6>
+                <p class="h3 mb-0" id="totalHours">--</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="card-subtitle mb-2 text-muted">Total Storage</h6>
+                <p class="h3 mb-0" id="totalStorage">--</p>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6 col-lg-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <h6 class="card-subtitle mb-2 text-muted">Active Accounts</h6>
+                <p class="h3 mb-0" id="activeAccounts">--</p>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Date Range Controls -->
+<div class="card mb-4">
+    <div class="card-body">
+        <div class="row align-items-end g-3">
+            <div class="col-md-3">
+                <label for="dateFrom" class="form-label">From</label>
+                <input type="date" class="form-control" id="dateFrom">
+            </div>
+            <div class="col-md-3">
+                <label for="dateTo" class="form-label">To</label>
+                <input type="date" class="form-control" id="dateTo">
+            </div>
+            <div class="col-md-3">
+                <label for="accountFilter" class="form-label">Account</label>
+                <select class="form-select" id="accountFilter">
+                    <option value="">All Accounts</option>
+                    {% for acct in accounts %}
+                    <option value="{{ acct.id }}">{{ acct.custom_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <button class="btn btn-primary w-100" onclick="loadStats()" aria-label="Apply date range filter">
+                    <i class="bi bi-funnel"></i> Apply Filter
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Meetings Over Time Chart -->
+<div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-graph-up"></i> Meetings Over Time</span>
+        <button class="btn btn-sm btn-outline-secondary" onclick="toggleChartTable('daily')" aria-label="Toggle between chart and table view">
+            <i class="bi bi-table"></i> View as Table
+        </button>
+    </div>
+    <div class="card-body">
+        <div id="dailyChartContainer">
+            <canvas id="dailyChart" aria-label="Line chart showing meetings per day over the selected date range"></canvas>
+        </div>
+        <div id="dailyTableContainer" class="d-none">
+            <div class="table-responsive">
+                <table class="table table-sm" id="dailyTable" aria-label="Daily meeting statistics">
+                    <thead>
+                        <tr>
+                            <th scope="col">Date</th>
+                            <th scope="col">Meetings</th>
+                            <th scope="col">Recordings</th>
+                            <th scope="col">Duration (min)</th>
+                            <th scope="col">Size</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-4 mb-4">
+    <!-- By Account -->
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-header"><i class="bi bi-people"></i> By Account</div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-sm mb-0" id="accountTable" aria-label="Statistics by account">
+                        <thead>
+                            <tr>
+                                <th scope="col">Account</th>
+                                <th scope="col">Meetings</th>
+                                <th scope="col">Hours</th>
+                                <th scope="col">Size</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Meeting Types -->
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-pie-chart"></i> Meeting Types</span>
+                <button class="btn btn-sm btn-outline-secondary" onclick="toggleChartTable('types')" aria-label="Toggle between chart and table view">
+                    <i class="bi bi-table"></i> View as Table
+                </button>
+            </div>
+            <div class="card-body">
+                <div id="typesChartContainer">
+                    <canvas id="typesChart" aria-label="Pie chart showing distribution of meeting types"></canvas>
+                </div>
+                <div id="typesTableContainer" class="d-none">
+                    <table class="table table-sm" id="typesTable" aria-label="Meeting type distribution">
+                        <thead>
+                            <tr><th scope="col">Type</th><th scope="col">Count</th></tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Top Topics -->
+<div class="card mb-4">
+    <div class="card-header"><i class="bi bi-chat-left-text"></i> Top Meeting Topics</div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-sm mb-0" id="topicsTable" aria-label="Most frequent meeting topics">
+                <thead>
+                    <tr>
+                        <th scope="col">Topic</th>
+                        <th scope="col">Meetings</th>
+                        <th scope="col">Total Minutes</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Participant Summary (Phase 2) -->
+<div class="card mb-4">
+    <div class="card-header"><i class="bi bi-person-lines-fill"></i> Participant Attendance</div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-sm mb-0" id="participantsTable" aria-label="Participant attendance summary">
+                <thead>
+                    <tr>
+                        <th scope="col">Name</th>
+                        <th scope="col">Email</th>
+                        <th scope="col">Meetings Attended</th>
+                        <th scope="col">Total Hours</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<!-- Export Controls -->
+<div class="card mb-4">
+    <div class="card-header"><i class="bi bi-download"></i> Export Data</div>
+    <div class="card-body">
+        <div class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label for="exportType" class="form-label">Data Type</label>
+                <select class="form-select" id="exportType">
+                    <option value="meetings">Meeting Summary</option>
+                    <option value="rollup">Monthly Rollup</option>
+                    <option value="participants">Participant Roster</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label for="exportFormat" class="form-label">Format</label>
+                <select class="form-select" id="exportFormat">
+                    <option value="csv">CSV</option>
+                    <option value="json">JSON</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <button class="btn btn-success w-100" onclick="exportStats()" aria-label="Export statistics data">
+                    <i class="bi bi-file-earmark-arrow-down"></i> Export
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script>
+    let dailyChart = null;
+    let typesChart = null;
+
+    function formatBytes(bytes) {
+        if (!bytes || bytes === 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(1024));
+        return (bytes / Math.pow(1024, i)).toFixed(1) + ' ' + units[i];
+    }
+
+    function getDateRange() {
+        return {
+            from: document.getElementById('dateFrom').value,
+            to: document.getElementById('dateTo').value,
+            account_id: document.getElementById('accountFilter').value,
+        };
+    }
+
+    function buildParams(extra = {}) {
+        const range = getDateRange();
+        const params = new URLSearchParams();
+        if (range.from) params.set('from', range.from);
+        if (range.to) params.set('to', range.to);
+        if (range.account_id) params.set('account_id', range.account_id);
+        for (const [k, v] of Object.entries(extra)) {
+            params.set(k, v);
+        }
+        return params.toString();
+    }
+
+    // Set default date range: last 90 days
+    (function setDefaults() {
+        const today = new Date();
+        const ago = new Date(today);
+        ago.setDate(ago.getDate() - 90);
+        document.getElementById('dateTo').value = today.toISOString().slice(0, 10);
+        document.getElementById('dateFrom').value = ago.toISOString().slice(0, 10);
+    })();
+
+    async function loadStats() {
+        await Promise.all([
+            loadSummary(),
+            loadDailyChart(),
+            loadAccountStats(),
+            loadMeetingTypes(),
+            loadTopics(),
+            loadParticipants(),
+        ]);
+    }
+
+    async function loadSummary() {
+        try {
+            const data = await apiFetch('/api/stats/summary');
+            document.getElementById('totalMeetings').textContent = data.total_meetings.toLocaleString();
+            document.getElementById('totalHours').textContent = Math.round(data.total_duration_minutes / 60).toLocaleString();
+            document.getElementById('totalStorage').textContent = formatBytes(data.total_file_size);
+            document.getElementById('activeAccounts').textContent = data.active_accounts;
+        } catch (e) {
+            console.error('Failed to load summary:', e);
+        }
+    }
+
+    async function loadDailyChart() {
+        try {
+            const data = await apiFetch('/api/stats/daily?' + buildParams());
+            const labels = data.map(d => d.stat_date);
+            const meetings = data.map(d => d.meetings);
+            const minutes = data.map(d => d.duration_minutes);
+
+            if (dailyChart) dailyChart.destroy();
+            const ctx = document.getElementById('dailyChart').getContext('2d');
+            dailyChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels,
+                    datasets: [
+                        {
+                            label: 'Meetings',
+                            data: meetings,
+                            borderColor: '#0d6efd',
+                            backgroundColor: 'rgba(13,110,253,0.1)',
+                            fill: true,
+                            tension: 0.3,
+                        },
+                        {
+                            label: 'Duration (min)',
+                            data: minutes,
+                            borderColor: '#198754',
+                            backgroundColor: 'rgba(25,135,84,0.1)',
+                            fill: true,
+                            tension: 0.3,
+                            yAxisID: 'y1',
+                        },
+                    ],
+                },
+                options: {
+                    responsive: true,
+                    interaction: { mode: 'index', intersect: false },
+                    scales: {
+                        y: { beginAtZero: true, title: { display: true, text: 'Meetings' } },
+                        y1: { beginAtZero: true, position: 'right', title: { display: true, text: 'Minutes' },
+                              grid: { drawOnChartArea: false } },
+                    },
+                },
+            });
+
+            // Populate table
+            const tbody = document.querySelector('#dailyTable tbody');
+            tbody.innerHTML = data.map(d => `
+                <tr>
+                    <td>${escapeHtmlGlobal(d.stat_date)}</td>
+                    <td>${d.meetings}</td>
+                    <td>${d.recordings}</td>
+                    <td>${d.duration_minutes}</td>
+                    <td>${formatBytes(d.total_size)}</td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            console.error('Failed to load daily chart:', e);
+        }
+    }
+
+    async function loadAccountStats() {
+        try {
+            const data = await apiFetch('/api/stats/by-account');
+            const tbody = document.querySelector('#accountTable tbody');
+            if (!data.length) {
+                tbody.innerHTML = '<tr><td colspan="4" class="text-muted text-center">No data yet</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.map(d => `
+                <tr>
+                    <td>${escapeHtmlGlobal(d.account_name)}</td>
+                    <td>${d.meeting_count}</td>
+                    <td>${(d.total_minutes / 60).toFixed(1)}</td>
+                    <td>${formatBytes(d.total_size)}</td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            console.error('Failed to load account stats:', e);
+        }
+    }
+
+    async function loadMeetingTypes() {
+        try {
+            const data = await apiFetch('/api/stats/meeting-types');
+            if (!data.length) return;
+
+            if (typesChart) typesChart.destroy();
+            const ctx = document.getElementById('typesChart').getContext('2d');
+            const colors = ['#0d6efd', '#198754', '#ffc107', '#dc3545', '#6f42c1'];
+            typesChart = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: data.map(d => d.type),
+                    datasets: [{
+                        data: data.map(d => d.count),
+                        backgroundColor: colors.slice(0, data.length),
+                    }],
+                },
+                options: { responsive: true },
+            });
+
+            const tbody = document.querySelector('#typesTable tbody');
+            tbody.innerHTML = data.map(d => `
+                <tr><td>${escapeHtmlGlobal(d.type)}</td><td>${d.count}</td></tr>
+            `).join('');
+        } catch (e) {
+            console.error('Failed to load meeting types:', e);
+        }
+    }
+
+    async function loadTopics() {
+        try {
+            const data = await apiFetch('/api/stats/topics');
+            const tbody = document.querySelector('#topicsTable tbody');
+            if (!data.length) {
+                tbody.innerHTML = '<tr><td colspan="3" class="text-muted text-center">No data yet</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.map(d => `
+                <tr>
+                    <td>${escapeHtmlGlobal(d.meeting_topic)}</td>
+                    <td>${d.meeting_count}</td>
+                    <td>${d.total_minutes}</td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            console.error('Failed to load topics:', e);
+        }
+    }
+
+    async function loadParticipants() {
+        try {
+            const data = await apiFetch('/api/stats/participants?' + buildParams());
+            const tbody = document.querySelector('#participantsTable tbody');
+            if (!data.length) {
+                tbody.innerHTML = '<tr><td colspan="4" class="text-muted text-center">No participant data yet. Participant tracking requires the meeting:read:list_past_participants:admin scope.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = data.map(d => `
+                <tr>
+                    <td>${escapeHtmlGlobal(d.participant_name)}</td>
+                    <td>${escapeHtmlGlobal(d.participant_email)}</td>
+                    <td>${d.meetings_attended}</td>
+                    <td>${(d.total_seconds / 3600).toFixed(1)}</td>
+                </tr>
+            `).join('');
+        } catch (e) {
+            console.error('Failed to load participants:', e);
+        }
+    }
+
+    function toggleChartTable(section) {
+        const chartEl = document.getElementById(section + 'ChartContainer');
+        const tableEl = document.getElementById(section + 'TableContainer');
+        chartEl.classList.toggle('d-none');
+        tableEl.classList.toggle('d-none');
+    }
+
+    function exportStats() {
+        const type = document.getElementById('exportType').value;
+        const format = document.getElementById('exportFormat').value;
+        const params = buildParams({ type, format });
+        window.location.href = '/api/stats/export?' + params;
+    }
+
+    // Load on page ready
+    loadStats();
+</script>
+{% endblock %}

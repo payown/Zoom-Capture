@@ -1,0 +1,255 @@
+[
+  {
+    "id": "UI-01",
+    "title": "Manual completion, authentication errors and path-test results lack an announcement",
+    "severity": "P1",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/manual_run.html:91-117,214-260",
+      "templates/dashboard.html:102-110,151-170",
+      "templates/login.html:20,54-60",
+      "templates/setup.html:21,50-53,69-75",
+      "templates/settings.html:73,127-140"
+    ],
+    "description": "Several user-initiated results change ordinary text or reveal a hidden card without moving focus or updating a live region.",
+    "evidence": "Rendered markup has eight affected targets outside any status/alert/log or aria-live ancestor. The status role on the spinner only encloses “Running...” and the shared toast region is a sibling. Update functions do not focus the results.",
+    "reproduction": "Run test_async_feedback_regions. Trace checkProgress → showResults, doLogin, doSetup and testPaths. Use the manual sequence in ACCESSIBILITY-REVIEW.md to verify actual speech.",
+    "conditions": "A result arrives asynchronously or password confirmation mismatches while focus stays elsewhere.",
+    "user_impact": "A blind administrator must search the page to learn that the job ended or an action failed.",
+    "operational_impact": "A recoverable error or partial run may go unnoticed.",
+    "recommended_remediation": "Keep a brief status region in the DOM from first render. Announce meaningful state transitions and completion counts; present errors with a field association or focused summary. Retain readable details.",
+    "alternatives": "Move focus to a results heading on explicit completion when appropriate, preserving a route back to controls.",
+    "complexity": "Low to medium",
+    "regression_risks": "Frequent polling must not repeat unchanged announcements; repeated errors should remain discoverable.",
+    "related_tests": [
+      "test_async_feedback_regions",
+      "AT-common-3",
+      "AT-common-4"
+    ],
+    "acceptance_criteria": "Blind testers hear relevant success or failure once and can navigate to the full details. A spinner alone cannot satisfy the test.",
+    "sources": [
+      "https://www.w3.org/TR/WCAG22/status-messages",
+      "https://www.w3.org/WAI/tutorials/forms/notifications/"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-02",
+    "title": "Progress polling can stop reflecting work without telling the operator",
+    "severity": "P1",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/dashboard.html:149-170,189",
+      "templates/manual_run.html:201-228",
+      "app.py:41-46,639-642"
+    ],
+    "description": "The dashboard checks once while idle. During a run, status fetch failures are discarded and previously displayed progress persists. The two-second manual poll competes with the hourly route quota.",
+    "evidence": "JS harness observed one idle status request and zero timers. A rejected manual poll preserved the old account, disabled Start button and progress card. Source specifies 200/hour per client per endpoint by default; about 400 s of two-second polling or 600 s at three seconds consumes 200 requests from an initially unused window. No quota load test was performed.",
+    "reproduction": "Run the two polling tests in dashboard-behavior.cjs. On a synthetic deployment also open an idle dashboard, start elsewhere, disconnect the status stub, reconnect and observe the terminal result.",
+    "conditions": "A job begins after initial load, a status request fails or the polling quota is exhausted. Shared browsers/IPs can reach quota earlier.",
+    "user_impact": "An open dashboard can appear idle during a run or active after completion.",
+    "operational_impact": "Operators cannot distinguish stale status from a long-running or stuck job.",
+    "recommended_remediation": "Use a bounded authenticated status polling budget, refresh while idle, handle temporary failures visibly, timestamp last confirmed state, back off and resume. Track the accepted run by ID.",
+    "alternatives": "Deliver state changes through a single event stream with a reconnect/read-back path.",
+    "complexity": "Medium",
+    "regression_risks": "Excess polling adds service load. A reconnect must not replay a manual start.",
+    "related_tests": [
+      "idle dashboard takes one status sample without scheduling a later check",
+      "manual polling failure leaves prior progress visible and Start disabled",
+      "AT-common-4"
+    ],
+    "acceptance_criteria": "An idle page discovers new work; the UI marks interrupted status stale; a long synthetic job remains trackable past an hour; reconnect shows the correct final result.",
+    "sources": [
+      "https://flask-limiter.readthedocs.io/en/stable/configuration.html",
+      "https://www.w3.org/TR/WCAG22/status-messages"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-03",
+    "title": "Manual run silently disregards individual account exclusions",
+    "severity": "P1",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/manual_run.html:57-79,154-179,193-206",
+      "app.py:626-633",
+      "scheduler.py:211-216"
+    ],
+    "description": "The master checkbox begins checked. Individual changes never update it. When it remains checked the POST omits account_ids and the scheduler selects every enabled account.",
+    "evidence": "The actual startRun function omitted account_ids with a child unchecked. Clearing the master and selecting one child produced the expected explicit list as a control. Rechecking the master also checks disabled-account rows although the backend default excludes them.",
+    "reproduction": "Run the child-exclusion test. With two enabled synthetic accounts leave the master checked, uncheck the second and inspect the submitted selection.",
+    "conditions": "A user changes an individual checkbox after the form opens or after enabling the master.",
+    "user_impact": "An administrator’s selected accounts and actual processed accounts differ.",
+    "operational_impact": "Unrequested work can add archive writes, API requests and sensitive meeting processing.",
+    "recommended_remediation": "Make row selection the source of truth. Submit selected IDs, recompute checked/indeterminate state and define the policy for including disabled accounts explicitly.",
+    "alternatives": "Use exclusive controls for all enabled versus explicit selection and disable inactive inputs.",
+    "complexity": "Low",
+    "regression_risks": "Retain a coherent policy for explicitly selected disabled accounts and reject an empty set.",
+    "related_tests": [
+      "child exclusion is omitted from the manual request when master stays checked",
+      "AT-common-4"
+    ],
+    "acceptance_criteria": "Visual and accessible check states match the exact IDs received by the worker for full, partial, empty and disabled-account selections.",
+    "sources": [
+      "https://www.w3.org/TR/WCAG22/name-role-value"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-04",
+    "title": "Account validation and secret requirements are difficult to identify from the form",
+    "severity": "P2",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/accounts.html:103-128,225-246,251-266"
+    ],
+    "description": "Invalid save reveals CSS feedback without alerting, focusing or associating it with each control. Editing sets the secret optional but keeps a visible required asterisk. Opening Add again leaves Edit’s placeholder and required state until Save.",
+    "evidence": "All four required fields have adjacent feedback and no error-description association. The novalidate/checkValidity path returns after toggling classes/tabs. Reset does not restore required or placeholder attributes changed by editAccount.",
+    "reproduction": "Run test_credential_feedback_association and follow Edit → Cancel → Add. Try saving with blank required fields from either tab.",
+    "conditions": "Validation fails, or a new account is opened in the same page after editing.",
+    "user_impact": "Users can miss what to correct or believe a secret may be left blank for a new account.",
+    "operational_impact": "Account onboarding or correction can stall before the first capture.",
+    "recommended_remediation": "Use native validation/focus or an error summary with field links. Associate individual errors and explicitly initialize required/optional state, visible label and help text on both modal entry paths.",
+    "alternatives": "Use separate add/edit forms with explicit requirements.",
+    "complexity": "Low",
+    "regression_risks": "Switch to Credentials before focusing an invalid field and never echo a secret in a validation message.",
+    "related_tests": [
+      "test_credential_feedback_association",
+      "AT-common-2"
+    ],
+    "acceptance_criteria": "A failed save identifies and focuses the first error. Edit and Add both communicate the correct secret requirement before input.",
+    "sources": [
+      "https://www.w3.org/WAI/tutorials/forms/notifications/",
+      "https://www.w3.org/TR/WCAG22/error-identification",
+      "https://www.w3.org/TR/WCAG22/labels-or-instructions"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-05",
+    "title": "Several spoken control names differ from their visible labels",
+    "severity": "P2",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/base.html:42-46",
+      "templates/manual_run.html:33-38,60-63",
+      "templates/stats.html:65-67,77-79,132-134,438-443"
+    ],
+    "description": "ARIA overrides native labels. The two chart toggles have the same accessible name and retain the same visible label and accessibility state after activation.",
+    "evidence": "Rendered Manual Run date and master labels are absent from their accessible-name overrides. Both chart buttons show View as Table and have a different identical aria-label without a state. The toggle only switches CSS classes.",
+    "reproduction": "Run test_visible_label_override, inspect the controls list and activate both chart/table switches twice.",
+    "conditions": "Speech input or a screen reader is used on the date, account master, filter, navigation or statistics buttons.",
+    "user_impact": "Users cannot reliably activate controls by visible text or tell which chart is controlled or displayed.",
+    "operational_impact": "The tabular alternative is unnecessarily hard to discover and revisit.",
+    "recommended_remediation": "Prefer visible native labels. Give chart buttons section-specific action text, update name/state and associate the controlled regions.",
+    "alternatives": "Use a native disclosure or labeled chart/table choice with an explicit selected state.",
+    "complexity": "Low",
+    "regression_risks": "Retain names on genuinely icon-only actions and table data parity.",
+    "related_tests": [
+      "test_visible_label_override",
+      "AT-common-5"
+    ],
+    "acceptance_criteria": "Every tested accessible name contains its visible label; both display controls identify their chart, current state and next action.",
+    "sources": [
+      "https://www.w3.org/TR/WCAG22/label-in-name",
+      "https://www.w3.org/TR/WCAG22/name-role-value"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-06",
+    "title": "The statistics filters and exported result scopes disagree",
+    "severity": "P2",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "templates/stats.html:45-71,233-254,264-290,347-371,397-421,445-451",
+      "app.py:676-735,738-768",
+      "stats_manager.py:235-251"
+    ],
+    "description": "Apply Filter reloads all sections, but summary, account, topics and types requests ignore range and account. Daily and participants server handlers ignore account. Participants and monthly export ignore selected account; JSON rollup returns daily rows unlike monthly CSV. Meeting export compares ISO timestamps with an inclusive bare end-date string.",
+    "evidence": "A selected account is encoded in buildParams, but those routes never pass it into the corresponding queries. Meeting export's recording_start <= YYYY-MM-DD excludes timestamps later on that end date.",
+    "reproduction": "Trace loadStats and exportStats for a two-account, two-date fixture. Compare routes and SQL for filters, both export formats and last-day records.",
+    "conditions": "The operator narrows a date range/account, exports a rollup, or requests a range ending on a meeting day.",
+    "user_impact": "Screen reader and sighted users receive figures outside the requested scope. An export can contain other accounts' rows.",
+    "operational_impact": "An administrator could share a broader participant roster or misjudge how many records were archived.",
+    "recommended_remediation": "Apply a documented common filter to each intended section/export, label deliberate all-time panels, use half-open date ranges and return the same rollup granularity across formats.",
+    "alternatives": "Explicit per-panel filters can replace a global filter if their scope is clearly labeled.",
+    "complexity": "Medium",
+    "regression_risks": "Preserve existing unfiltered totals; test time zones, empty result sets and format consistency.",
+    "related_tests": [
+      "AT-common-5",
+      "Proposed two-account end-date/export regression"
+    ],
+    "acceptance_criteria": "Selected-account exports exclude the other fixture account. End-date timestamps are included; JSON and CSV rollups agree; labels identify any global totals.",
+    "sources": [
+      "https://github.com/payown/Zoom-Capture"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-07",
+    "title": "Closing an account Edit or Delete dialog loses the app’s link to its triggering control",
+    "severity": "P2",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/accounts.html:45-57,75-83,198-216,235-246,319-323"
+    ],
+    "description": "Edit/Delete open a Bootstrap modal through show() and omit a focus-return handler. Add uses the library’s declarative data API and receives its restoration handler.",
+    "evidence": "Bootstrap 5.3.3 adds focus restoration for declarative triggers. In headless Chrome keyboard tests, Escape closed all three dialogs. After hidden.bs.modal fired, focus returned to the Add trigger but did not return to the Edit or Delete trigger.",
+    "reproduction": "Compare Add vs Edit vs Delete cancellation by keyboard on the same fixture row, using Escape and Cancel; record activeElement before and after.",
+    "conditions": "The Edit or Delete dialog is dismissed while its row remains present.",
+    "user_impact": "Keyboard and screen-reader users can lose their position in a long account list.",
+    "operational_impact": "Reviewing several accounts entails repeated navigation and greater risk of operating on a different row.",
+    "recommended_remediation": "Remember the invoking element and restore focus after the dialog hides. After confirmed deletion focus the nearest remaining logical control and announce the outcome.",
+    "alternatives": "Use Bootstrap’s declarative data API consistently with a safe asynchronous loading state.",
+    "complexity": "Low",
+    "regression_risks": "A removed row cannot receive focus; cancellation and confirmed deletion need different destinations.",
+    "related_tests": [
+      "AT-common-2",
+      "Proposed real-browser focus restoration regression",
+      "browser_probe.cjs: Add/Edit/Delete Escape and focus after hidden.bs.modal"
+    ],
+    "acceptance_criteria": "Escape, Cancel and Close return to the invoking button; after removal focus reaches an appropriate surviving control.",
+    "sources": [
+      "https://raw.githubusercontent.com/twbs/bootstrap/v5.3.3/js/src/modal.js",
+      "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/",
+      "https://www.w3.org/TR/WCAG22/focus-order"
+    ],
+    "confidence": "High"
+  },
+  {
+    "id": "UI-09",
+    "title": "Low contrast affects chart/table controls, connection testing and log status",
+    "severity": "P2",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "templates/accounts.html:49-54",
+      "templates/logs.html:39-40,63-73",
+      "static/css/style.css:40-49,61-63",
+      "templates/base.html:8-10",
+      "templates/stats.html:73-151 (chart/table controls)"
+    ],
+    "description": "The icon-only Test Connection outline uses the pinned Bootstrap info color on a white table. Loading and empty-state log text uses muted gray on a dark background at a small font size.",
+    "evidence": "WCAG relative-luminance calculation gives #0dcaf0 / white 1.96:1 and #808080 / #1e1e1e 4.22:1. The table-heading color #6c757d / white is 4.69:1 as a control. These are source-color calculations; OS high-contrast modes and final pixels were not measured. A stabilized desktop axe 4.10.3 scan independently flagged the log paragraph and two chart/table toggle buttons in Statistics.",
+    "reproduction": "Run test_source_color_pairs; inspect the default light-theme Accounts and Logs pages in the manual sequence.",
+    "conditions": "Default Bootstrap light palette and custom log styles are loaded.",
+    "user_impact": "Low-vision users may miss an icon-only action or log state.",
+    "operational_impact": "Credential checks and log diagnosis become harder.",
+    "recommended_remediation": "Use an outline/icon color meeting 3:1 on its background and log status text meeting 4.5:1. Verify hover/focus/disabled and forced-color states.",
+    "alternatives": "Pair the icon with visible action text that meets text contrast requirements.",
+    "complexity": "Low",
+    "regression_risks": "Do not reduce focus visibility when changing button colors.",
+    "related_tests": [
+      "test_source_color_pairs",
+      "AT-common-6",
+      "browser_probe.cjs: stats and logs WCAG color-contrast results"
+    ],
+    "acceptance_criteria": "Default non-text indicators meet 3:1, normal status text meets 4.5:1, and rendered checks cover the supported states.",
+    "sources": [
+      "https://www.w3.org/TR/WCAG22/contrast-minimum",
+      "https://www.w3.org/TR/WCAG22/non-text-contrast",
+      "https://raw.githubusercontent.com/twbs/bootstrap/v5.3.3/scss/_variables.scss"
+    ],
+    "confidence": "High"
+  }
+]

@@ -1,0 +1,369 @@
+[
+  {
+    "id": "SEC-01",
+    "title": "Service templates accept a publicly known session signing key",
+    "severity": "P0",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "app.py:30-39,131-142",
+      "services/zoom-archival.service:12-15",
+      "services/zoom-archival.plist:22-30"
+    ],
+    "description": "The signing-key guard recognizes an empty value and one unrelated sample string. Both distributed service templates set a different fixed sample.",
+    "evidence": "Compare the template values with the initialization guard and the boolean authenticated flag checked in the signed Flask session. Environment settings also take precedence over dotenv defaults.",
+    "reproduction": "Static verification only. Compare the template values with the initialization guard and the boolean authenticated flag checked in the signed Flask session. Environment settings also take precedence over dotenv defaults.",
+    "conditions": "A service template is installed without replacing its placeholder, and another party can reach the dashboard.",
+    "user_impact": "The dashboard password provides no reliable boundary under this condition. All connected accounts and confidential reporting share one administrator identity.",
+    "operational_impact": "Treat such an installation as having no trustworthy session identity until its key is replaced and sessions invalidated. No deployed key was examined.",
+    "recommended_remediation": "Generate or provision a private persistent key out of band. Reject all placeholders, short/invalid keys and missing production keys at startup. Remove literal key assignments from service templates.",
+    "alternatives": "Use an owner-readable secret file or OS service credential store.",
+    "complexity": "Low",
+    "regression_risks": "Rotating the key signs out current administrators. Service startup should point to precise setup instructions.",
+    "related_tests": [
+      "SEC-01-REVIEW (executed source inspection)",
+      "SEC-01-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Key validator rejects every shipped template and accepts a generated key. Existing sessions become invalid on rotation. No secret appears in service metadata or logs.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/web-security/"
+    ]
+  },
+  {
+    "id": "SEC-02",
+    "title": "First-run ownership and dashboard credentials cross a plaintext network boundary",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "app.py:131-142,180-196,207-227,787-794",
+      "README.md:58-72",
+      "services/zoom-archival.service:6-10",
+      "services/zoom-archival.plist:7-16"
+    ],
+    "description": "The documented command starts an HTTP listener on every IPv4 interface. Initial administrator setup needs no proof of local ownership. The session cookie does not explicitly require HTTPS.",
+    "evidence": "Follow setup and login flow from main, check bind address and compare with README’s localhost link. No firewall, TLS listener or proxy configuration is supplied.",
+    "reproduction": "Static verification only. Follow setup and login flow from main, check bind address and compare with README’s localhost link. No firewall, TLS listener or proxy configuration is supplied.",
+    "conditions": "Reachable network interface before setup, or remote administrator login over plaintext HTTP. Local firewall or a private TLS proxy changes exposure.",
+    "user_impact": "A reachable uninitialized instance can be claimed by its first visitor. Remote plaintext sessions can expose passwords, cookies and newly entered Zoom secrets on the network.",
+    "operational_impact": "Loopback-first startup and pre-enrollment are important before connecting any real accounts. Debugger and reloader are disabled.",
+    "recommended_remediation": "Default to loopback, restrict bootstrap to an owner-controlled channel, require TLS for remote access, configure Secure/HttpOnly/SameSite cookies, trusted proxies/hosts and bounded request sizes.",
+    "alternatives": "Expose a pre-enrolled loopback-only service through an authenticated tunnel.",
+    "complexity": "Medium",
+    "regression_risks": "Keep local HTTP usable with an explicit local mode. Coordinate WSGI deployment with exactly one archival worker.",
+    "related_tests": [
+      "SEC-02-REVIEW (executed source inspection)",
+      "SEC-02-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Fresh install permits owner enrollment only. Remote mode requires TLS, emits secure cookie/HSTS as appropriate and cannot be reached through an unmanaged plaintext listener.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/web-security/",
+      "https://flask.palletsprojects.com/en/stable/deploying/"
+    ]
+  },
+  {
+    "id": "SEC-03",
+    "title": "Missing or invalid encryption keys silently change credential handling",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "config_manager.py:40-96,99-122,166-182",
+      "app.py:12-13,47-52",
+      "services/zoom-archival.service:13-15",
+      "services/zoom-archival.plist:22-30",
+      "README.md:54-72"
+    ],
+    "description": "A missing or malformed Fernet key leaves the cipher unset. Writes then persist the clear client secret. Wrong or missing decryption keys return ciphertext as a usable credential.",
+    "evidence": "Follow _init_fernet → _encrypt → add_account and _decrypt → get_accounts. The service encryption placeholder is not a valid Fernet key. README gives no preflight.",
+    "reproduction": "Static verification only. Follow _init_fernet → _encrypt → add_account and _decrypt → get_accounts. The service encryption placeholder is not a valid Fernet key. README gives no preflight.",
+    "conditions": "Creating/editing accounts without a valid key or restoring encrypted config under a different key.",
+    "user_impact": "Anyone with read access to an affected config or backup can recover plaintext OAuth secrets. A restore with a wrong key can stop archival for every affected account.",
+    "operational_impact": "Logs warn, while configuration changes can still report success. Recovery depends on preserving the real key separately.",
+    "recommended_remediation": "Fail closed for credential writes and protected reads. Provide an explicit offline migration with a verified backup and a documented key backup/rotation process.",
+    "alternatives": "Use an OS secret store keyed by stable local account ID.",
+    "complexity": "Medium",
+    "regression_risks": "Preserve legacy clear records during controlled migration. Never transform ciphertext to a new ciphertext of the old token.",
+    "related_tests": [
+      "SEC-03-REVIEW (executed source inspection)",
+      "SEC-03-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Unset, invalid, wrong and rotated keys yield explicit safe outcomes. A backed-up configuration and matching key restore synthetic accounts without revealing a secret.",
+    "sources": [
+      "https://cryptography.io/en/43.0.3/fernet/"
+    ]
+  },
+  {
+    "id": "SEC-04",
+    "title": "Archive directory components and the path write probe can affect unrelated files",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "file_manager.py:27-33,64-70",
+      "app.py:322-339,354-365,449-503,557-601",
+      "scheduler.py:355-377,387-414"
+    ],
+    "description": "An editable display name is combined with an archive root as a path. Existing directories and links are followed. The path probe writes and unlinks a predictable child filename even if it already exists.",
+    "evidence": "Compare topic sanitization with the account-directory join. Inspect the write probe’s fixed leaf and exact-directory denylist. Log reads use a constrained date leaf but follow links in the log tree.",
+    "reproduction": "Static verification only. Compare topic sanitization with the account-directory join. Inspect the write probe’s fixed leaf and exact-directory denylist. Log reads use a constrained date leaf but follow links in the log tree.",
+    "conditions": "An administrator supplies an unintended path-like name, a shared storage writer can change links, or a selected directory already contains the probe filename. OS access remains limited by service-account permissions.",
+    "user_impact": "Recordings may be written outside the intended tree. A legitimate file used as the probe can be overwritten and removed during a settings check.",
+    "operational_impact": "Impact increases when the service runs with elevated privileges or storage is shared with other writers.",
+    "recommended_remediation": "Separate the stable directory component from the display name. Confine resolved destinations to owned roots and account for symlink changes in writable parents. Probe with an exclusively created temporary file and unlink only that file.",
+    "alternatives": "For shared storage, isolate a service-owned directory and use directory-relative no-follow operations where the platform supports them.",
+    "complexity": "Medium",
+    "regression_risks": "Retain a mapped, read-only legacy directory for existing archives. Preserve legitimate UNC and configured absolute base roots.",
+    "related_tests": [
+      "SEC-04-REVIEW (executed source inspection)",
+      "SEC-04-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Names cannot escape the selected root on Windows/POSIX. Path testing preserves every pre-existing file, handles concurrent checks and respects the configured link policy.",
+    "sources": [
+      "https://docs.python.org/3.13/library/tempfile.html",
+      "https://owasp.org/www-project-application-security-verification-standard/"
+    ]
+  },
+  {
+    "id": "SEC-05",
+    "title": "The dashboard password verifier uses one fast hash",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "app.py:109-111,156-166,187-195",
+      "config_manager.py:244-254"
+    ],
+    "description": "Salted SHA-256 lacks the computational and memory cost expected of a password verifier.",
+    "evidence": "Review _hash_password and its verification call. Salt generation and constant-time comparison are present.",
+    "reproduction": "Static verification only. Review _hash_password and its verification call. Salt generation and constant-time comparison are present.",
+    "conditions": "A third party obtains the stored verifier and the password is guessable.",
+    "user_impact": "Offline guesses can be tested at low cost independently of the online rate limit.",
+    "operational_impact": "Backups contain the same verifier, and rotating the configured password has no supported UI.",
+    "recommended_remediation": "Adopt a versioned memory-hard verifier, e.g. Werkzeug’s supported scrypt or Argon2id. Upgrade a verified legacy hash on successful login.",
+    "alternatives": "Provide an owner-only password reset and invalidate prior sessions.",
+    "complexity": "Low",
+    "regression_risks": "Avoid locking out existing administrators. Treat leading/trailing spaces consistently in setup and login.",
+    "related_tests": [
+      "SEC-05-REVIEW (executed source inspection)",
+      "SEC-05-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Both legacy migration and newly set password verification pass. Verifier parameters are stored, adjustable and independent salts are used.",
+    "sources": [
+      "https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html"
+    ]
+  },
+  {
+    "id": "SEC-06",
+    "title": "Editable account names are embedded in executable event-handler text",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "templates/accounts.html:45-57,320-333",
+      "app.py:213-221,322-339,354-365"
+    ],
+    "description": "The delete handler treats an account display name as JavaScript string content inside an HTML attribute. HTML autoescaping is insufficient for this second parsing context; CSP permits inline scripts.",
+    "evidence": "Inspect the delete button template, compare the static ID with the mutable custom_name argument, and check the script-src policy.",
+    "reproduction": "Static verification only. Inspect the delete button template, compare the static ID with the mutable custom_name argument, and check the script-src policy.",
+    "conditions": "An account name contains punctuation such as an apostrophe, or untrusted names have entered the account configuration. Editing accounts already requires administrator access.",
+    "user_impact": "Ordinary names can break deletion. Crafted stored text would be evaluated in the administrative page’s execution context if activated.",
+    "operational_impact": "Admin-only editing reduces impact in a single-owner installation. This input is not a public Zoom participant field.",
+    "recommended_remediation": "Attach a static event listener and read a data attribute or use the account ID to look up the name; render confirmation with textContent.",
+    "alternatives": "Remove inline event handlers across pages and adopt a nonce or external scripts before tightening CSP.",
+    "complexity": "Low",
+    "regression_risks": "Verify bootstrap modal actions and keyboard activation after replacing the handler.",
+    "related_tests": [
+      "SEC-06-REVIEW (executed source inspection)",
+      "SEC-06-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Names with quotes, Unicode and punctuation appear literally. Browser source contains no executable interpolation of account names.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/web-security/",
+      "https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html"
+    ]
+  },
+  {
+    "id": "SEC-07",
+    "title": "Upstream errors and recording URLs can enter logs and job status",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "zoom_api.py:78-89,145-161,240-263",
+      "scheduler.py:407-416,434-460,583-593",
+      "app.py:409-421,640-643"
+    ],
+    "description": "OAuth errors include raw response text. Download and API exceptions can carry full request URLs; the scheduler logs exceptions and places some exception messages into status.",
+    "evidence": "Follow authenticate and download_recording exceptions to the retry warning, outer exception handling and status serializer. The daily summary omits most detail, while root logging retains it.",
+    "reproduction": "Static verification only. Follow authenticate and download_recording exceptions to the retry warning, outer exception handling and status serializer. The daily summary omits most detail, while root logging retains it.",
+    "conditions": "A network, Zoom or download error contains sensitive text, signed query parameters, meeting identifiers or titles.",
+    "user_impact": "Short-lived recording access information or private metadata can be copied into accessible logs or diagnostics.",
+    "operational_impact": "Service output, archived logs, API status, and log backups need different retention and access rules.",
+    "recommended_remediation": "Map exceptions to safe error codes, HTTP status and request references. Redact URL query data, bodies, credentials and control characters before any logger or status result.",
+    "alternatives": "Provide opt-in redacted diagnostics with restricted permissions and expiry.",
+    "complexity": "Medium",
+    "regression_risks": "Preserve enough account and file correlation to diagnose retention risks without exposing meeting details.",
+    "related_tests": [
+      "SEC-07-REVIEW (executed source inspection)",
+      "SEC-07-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Synthetic error sentinels are absent from every log/status sink and safe failure categories remain visible.",
+    "sources": [
+      "https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html"
+    ]
+  },
+  {
+    "id": "SEC-08",
+    "title": "Spreadsheet exports treat imported meeting and participant text as cell content",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "stats_manager.py:347-365,399-419",
+      "app.py:734-772"
+    ],
+    "description": "CSV quoting preserves delimiters but does not give text cells a type. Spreadsheet software can interpret formula-like meeting or participant values when opening an export.",
+    "evidence": "Compare the imported text fields passed into csv.writer with the output contexts of meeting and attendance exports.",
+    "reproduction": "Static verification only. Compare the imported text fields passed into csv.writer with the output contexts of meeting and attendance exports.",
+    "conditions": "An administrator opens an export containing external names or topics in a formula-evaluating spreadsheet.",
+    "user_impact": "The spreadsheet may interpret external data as commands or calculations under its own security settings.",
+    "operational_impact": "Exported files can be shared beyond the authenticated dashboard.",
+    "recommended_remediation": "Offer a spreadsheet-safe export with cells explicitly typed as strings or defined text encoding for all supported spreadsheet readers. Preserve exact data in JSON.",
+    "alternatives": "Use XLSX with explicit text cell types for spreadsheet use; keep CSV for a documented machine interface.",
+    "complexity": "Medium",
+    "regression_risks": "Test international data, legitimate punctuation, round trips and the supported Excel/LibreOffice readers.",
+    "related_tests": [
+      "SEC-08-REVIEW (executed source inspection)",
+      "SEC-08-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Imported text remains inert and legible in supported spreadsheet apps; JSON retains the original text.",
+    "sources": [
+      "https://owasp.org/www-community/attacks/CSV_Injection"
+    ]
+  },
+  {
+    "id": "SEC-09",
+    "title": "Attendance data persists by default without retention or sidecar safeguards",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "scheduler.py:299-315",
+      "stats_manager.py:13-49,69-75,187-207",
+      "app.py:726-772",
+      ".gitignore:1-8"
+    ],
+    "description": "Participant names, emails and attendance times enter a long-lived SQLite database if Zoom allows the request. The service offers no independent opt-in or purge policy. Git rules exclude .db files but omit active WAL/SHM sidecars.",
+    "evidence": "Trace participant collection to SQLite, WAL configuration, statistics/export routes and git ignore checks for synthetic filenames.",
+    "reproduction": "Static verification only. Trace participant collection to SQLite, WAL configuration, statistics/export routes and git ignore checks for synthetic filenames.",
+    "conditions": "The optional participant API is authorized and returns data. Git risk also requires operating in a checkout and adding the sidecars.",
+    "user_impact": "Personally identifying attendance data may outlive the intended purpose or be included in backups or source-control staging.",
+    "operational_impact": "DB, WAL and backups require owner-level access control and coordinated retention. SHM is a coordination index; the WAL can contain actual row data.",
+    "recommended_remediation": "Make attendance an explicit opt-in distinct from archive completeness, minimize fields, expose retention/purge settings, isolate the DB and its sidecars in a protected data directory and add ignore rules.",
+    "alternatives": "Use a separate restricted reporting store when different operators need access.",
+    "complexity": "Medium",
+    "regression_risks": "Define retention with the owner, preserve recording receipts and avoid using a live copy of a WAL-mode DB alone for restore.",
+    "related_tests": [
+      "SEC-09-REVIEW (executed source inspection)",
+      "SEC-09-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Archive works with attendance disabled. Purging removes eligible attendance from active storage and backup policy is explicit. All runtime database files are excluded from Git.",
+    "sources": [
+      "https://sqlite.org/wal.html",
+      "https://owasp.org/www-project-application-security-verification-standard/"
+    ]
+  },
+  {
+    "id": "SEC-10",
+    "title": "CSRF rotation invalidates further actions on a long-lived page",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "app.py:57-104",
+      "static/js/app.js:7-33",
+      "templates/base.html:6,61-65"
+    ],
+    "description": "The first mutation after the age threshold is accepted and changes the signed session token. The current page continues submitting its original token. Login and setup compare tokens without an age check.",
+    "evidence": "Compare the age branch with the JS getter and logout hidden input. No response supplies a new CSRF value to these clients.",
+    "reproduction": "Static verification only. Compare the age branch with the JS getter and logout hidden input. No response supplies a new CSRF value to these clients.",
+    "conditions": "An administrative page stays open longer than one hour and performs successive changes without a full reload.",
+    "user_impact": "A second save, scheduler control or logout can fail with a generic 403.",
+    "operational_impact": "Initial mutation may succeed while retries fail. Several browser tabs share the affected signed session.",
+    "recommended_remediation": "Implement a single documented token lifetime. Refresh client tokens coherently or use a maintained CSRF implementation and explicitly handle expiration and reauthentication.",
+    "alternatives": "Use per-session tokens with appropriate session expiry and regenerate at privilege changes.",
+    "complexity": "Low",
+    "regression_risks": "Avoid retrying a non-idempotent mutation automatically. Handle simultaneous requests and multiple tabs.",
+    "related_tests": [
+      "SEC-10-REVIEW (executed source inspection)",
+      "SEC-10-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Time-controlled tests cover before/after expiry, login, setup, logout, two tabs and successive mutations with an accessible recovery message.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/web-security/"
+    ]
+  },
+  {
+    "id": "SEC-11",
+    "title": "Bearer authorization is bound to HTTPS but not the initial download origin",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "zoom_api.py:203-229,240-261,294-321",
+      "scheduler.py:369-375"
+    ],
+    "description": "Recording URLs are supplied by the authenticated Zoom API. The client checks only the HTTPS prefix before attaching its OAuth bearer. Redirect policy is the Requests default.",
+    "evidence": "Inspect the API-response field and the first network request in download_recording. Ordinary cross-host redirects in Requests generally strip Authorization; the initial URL is distinct.",
+    "reproduction": "Static verification only. Inspect the API-response field and the first network request in download_recording. Ordinary cross-host redirects in Requests generally strip Authorization; the initial URL is distinct.",
+    "conditions": "The upstream response supplies a foreign, incorrect or compromised HTTPS destination. No route accepts arbitrary dashboard-provided download URLs.",
+    "user_impact": "If the upstream trust boundary fails, the account’s short-lived token could reach an unintended origin, or the service could fetch an unintended resource.",
+    "operational_impact": "This is a confirmed missing origin control, with no demonstrated malicious upstream input or live credential disclosure.",
+    "recommended_remediation": "Confirm documented regional and vanity origins with Zoom. Attach credentials only to a validated first-party origin; validate redirect destinations and TLS scheme, and omit bearer headers where a signed CDN URL suffices.",
+    "alternatives": "Enforce complementary service egress controls without breaking legitimate Zoom redirect chains.",
+    "complexity": "Medium",
+    "regression_risks": "A guessed host allowlist can silently block valid regions; verify representative authorized domains and fail visibly.",
+    "related_tests": [
+      "SEC-11-REVIEW (executed source inspection)",
+      "SEC-11-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "Mocked legitimate regional/CDN flows transfer successfully. Unknown origins and disallowed redirects receive no bearer and produce an actionable error.",
+    "sources": [
+      "https://requests.readthedocs.io/en/latest/user/advanced/",
+      "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html"
+    ]
+  },
+  {
+    "id": "DEP-01",
+    "title": "Dependency ranges admit publicly affected builds and cannot reproduce a deployment",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "requirements.txt:1-8",
+      "README.md:39-54"
+    ],
+    "description": "The audit host satisfies direct ranges while carrying affected versions of Requests and urllib3. No tested lock or hashes identify a deployment. The cryptography upper bound excludes all releases from 44 onward.",
+    "evidence": "Version-specific PyPI and OSV lookups for 56 package/version pairs found 27 distinct package/advisory matches in 10 of 33 host packages, and 19 in 2 of 32 fresh packages (cryptography 43.0.3 and filelock 3.32.7). No metadata or publication-date checks failed. Application reachability differs for each advisory and the production environment was not inspected.",
+    "reproduction": "Run python -B docs/audit/tests/advisory_inventory.py using the audited host inventory and saved fresh-environment.txt. Compare evidence/dependency-advisories.json with the upstream affected intervals. No active application requests are required.",
+    "conditions": "Reusing an affected environment, or installing the same unpinned requirements at different times. Practical impact depends on vulnerable features and runtime input.",
+    "user_impact": "Security and runtime behavior vary across otherwise identical deployments.",
+    "operational_impact": "The archive consumes HTTP responses through Requests/urllib3. A clean Windows solve materially changed package versions, and package advisory matches do not establish an incident.",
+    "recommended_remediation": "Produce tested platform/Python-specific constraints and hashes, rerun a public advisory scan in CI, triage component reachability, and advance targeted security bounds. Verify Fernet compatibility and rollback before changing its cap.",
+    "alternatives": "Use a versioned deployment image or hashed wheelhouse with reproducible locks per target.",
+    "complexity": "Medium",
+    "regression_risks": "Newer Python floors and optional dependencies vary. Keep APScheduler on 3.x until ported. Exercise HTTP streaming, rate limits, Fernet recovery and file locking.",
+    "related_tests": [
+      "DEP-01-REVIEW (executed source inspection)",
+      "DEP-01-REG (proposed acceptance regression)"
+    ],
+    "acceptance_criteria": "A clean supported environment resolves to the approved inventory with verified hashes. Each actionable advisory is patched or has a named, time-bound exception and verified exposure analysis.",
+    "sources": [
+      "https://pip.pypa.io/en/stable/topics/repeatable-installs/",
+      "https://github.com/psf/requests/security/advisories/GHSA-9hjg-9r4m-mvj7",
+      "https://github.com/urllib3/urllib3/security/advisories",
+      "https://osv.dev/"
+    ]
+  }
+]

@@ -1,0 +1,154 @@
+[
+  {
+    "browser": "158.0.8127.89",
+    "playwright": "1.62.1",
+    "axe": "4.10.3"
+  },
+  {
+    "view": "login",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 12
+  },
+  {
+    "view": "login",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "setup",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 12
+  },
+  {
+    "view": "setup",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "dashboard",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 19
+  },
+  {
+    "view": "dashboard",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "accounts",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 27
+  },
+  {
+    "view": "accounts",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "accounts/Add dialog",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 30
+  },
+  {
+    "action": "Add",
+    "escape_closed": true,
+    "restores_opener": true
+  },
+  {
+    "view": "accounts/Edit dialog",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 30
+  },
+  {
+    "action": "Edit",
+    "escape_closed": true,
+    "restores_opener": false
+  },
+  {
+    "view": "accounts/Delete dialog",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 28
+  },
+  {
+    "action": "Delete",
+    "escape_closed": true,
+    "restores_opener": false
+  },
+  {
+    "view": "settings",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 23
+  },
+  {
+    "view": "settings",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "stats",
+    "violations": [
+      [
+        "color-contrast",
+        [
+          [
+            "button[onclick=\"toggleChartTable('daily')\"]"
+          ],
+          [
+            "button[onclick=\"toggleChartTable('types')\"]"
+          ]
+        ]
+      ]
+    ],
+    "incomplete": 1,
+    "passes": 25
+  },
+  {
+    "view": "stats",
+    "document_width_at_320": 329,
+    "overflowing_sections": [
+      "typesChart"
+    ]
+  },
+  {
+    "view": "logs",
+    "violations": [
+      [
+        "color-contrast",
+        [
+          [
+            "p"
+          ]
+        ]
+      ]
+    ],
+    "incomplete": 0,
+    "passes": 24
+  },
+  {
+    "view": "logs",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "view": "manual_run",
+    "violations": [],
+    "incomplete": 0,
+    "passes": 25
+  },
+  {
+    "view": "manual_run",
+    "document_width_at_320": 320,
+    "overflowing_sections": []
+  },
+  {
+    "unchecked_subset_explicitly_sent": false
+  }
+]

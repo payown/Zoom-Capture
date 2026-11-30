@@ -287,6 +287,48 @@ class ZoomClient:
                 pass
             raise
 
+    def get_meeting_participants(self, meeting_id: str) -> list[dict]:
+        """Get participants for a past meeting.
+
+        Requires scope: meeting:read:list_past_participants:admin
+        Handles pagination via next_page_token.
+        Returns list of participant dicts.
+        """
+        all_participants = []
+        next_page_token = ""
+
+        while True:
+            params = {"page_size": 300}
+            if next_page_token:
+                params["next_page_token"] = next_page_token
+
+            try:
+                response = self._request_with_retry(
+                    "GET",
+                    f"{ZOOM_API_BASE}/past_meetings/{meeting_id}/participants",
+                    params=params,
+                )
+            except ZoomAPIError as e:
+                # 400/404 means meeting not found or scope missing — don't crash
+                logger.warning("Could not fetch participants for %s: %s",
+                               meeting_id, e)
+                return all_participants
+
+            data = response.json()
+            participants = data.get("participants", [])
+            all_participants.extend(participants)
+
+            next_page_token = data.get("next_page_token", "")
+            if not next_page_token:
+                break
+
+            # Small delay to respect rate limits
+            time.sleep(0.2)
+
+        logger.info("Found %d participants for meeting %s",
+                     len(all_participants), meeting_id[:20])
+        return all_participants
+
     def test_connection(self) -> dict:
         """Test credentials by authenticating and calling GET /users/me.
 

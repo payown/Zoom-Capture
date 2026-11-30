@@ -1,0 +1,413 @@
+[
+  {
+    "id": "ARC-01",
+    "title": "Account archive discovery addresses one user and uses an unsupported S2S alias",
+    "severity": "P0",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "zoom_api.py:187-195,332-342",
+      "app.py:388-408",
+      "README.md:14-20",
+      "ZOOM_SETUP.md:30-40"
+    ],
+    "description": "Both connection testing and archive listing address me. The token grant is account-level, while the recording operation lists a single user's files. No host roster is queried.",
+    "evidence": "Request capture showed a profile call to /users/me and both pagination requests to /users/me/recordings. The official S2S guidance requires an explicit user identifier on a user route. The code never tests the recording operation during connection testing.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. Compare the captured request paths with Zoom’s S2S contract. No tenant response was tested.",
+    "conditions": "Account has multiple recording hosts, or Zoom enforces the documented S2S user-path contract.",
+    "user_impact": "Other hosts' recordings can be invisible, or discovery can fail altogether.",
+    "operational_impact": "A successful token grant or profile response provides no count of covered hosts. Actual tenant behavior is unverified.",
+    "recommended_remediation": "For standard accounts, enumerate authorized hosts with the paginated users API and list recordings for each explicit host. Use a scoped recording probe for setup and record per-host coverage. Validate with an authorized two-host acceptance account.",
+    "alternatives": "An explicit configured roster can bound access for a deliberately restricted installation. Evaluate the primary/subaccount API only for verified eligible tenants.",
+    "complexity": "High",
+    "regression_risks": "An incomplete host enumeration, status filter, or scope mismatch simply moves the blind spot. Preserve existing account mappings.",
+    "related_tests": [
+      "test_profile_and_two_recording_pages"
+    ],
+    "acceptance_criteria": "Two distinct hosts on one account both appear in the archive inventory and failures identify which discovery scope or host was unavailable.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/using-zoom-apis/",
+      "https://developers.zoom.us/docs/api/users/",
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://developers.zoom.us/docs/api/ma/",
+      "https://developers.zoom.us/docs/api/meetings/ma/",
+      "https://developers.zoom.us/docs/internal-apps/oauth-scopes-overview/"
+    ]
+  },
+  {
+    "id": "ARC-02",
+    "title": "Daily discovery advances past delayed, failed and offline dates",
+    "severity": "P0",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:200-207,243-265,317-321,419-454",
+      "stats_manager.py:16-33,130-185"
+    ],
+    "description": "Each timed run requests only the previous host-local calendar date. Neither job restart nor discovery consults a durable checkpoint or queue.",
+    "evidence": "A leap-day recording appeared after the original run. On March 2 and after four more missed scheduled runs, only March 1 and March 6 were queried. No bytes arrived until an explicit leap-day rerun. Re-enabling an account had the same one-day behavior.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "Cloud processing finishes after a date's only scheduled poll, or the instance/account was unavailable during the poll.",
+    "user_impact": "A recording or late sibling may disappear from the cloud before anyone notices its absence.",
+    "operational_impact": "Several successful runs can follow a gap. The database cannot name a recording never returned by discovery.",
+    "recommended_remediation": "Persist per-host completed query intervals, revisit a rolling window for late files, record file states and retry due work independently of discovery. Periodically reconcile available history against the archive, bounded by an explicit retention horizon.",
+    "alternatives": "Event notifications can lower latency. Preserve polling for recovery from undelivered events and periods offline.",
+    "complexity": "High",
+    "regression_risks": "Overlapping windows re-expose naming collisions and can exceed rate budgets until stable identity and reservations are in place.",
+    "related_tests": [
+      "test_late_file_and_extended_outage_not_revisited",
+      "test_disabled_account_skipped_then_enabled_without_backfill"
+    ],
+    "acceptance_criteria": "A delayed file, late sibling, account outage and multi-day process outage all archive without a manual date selection while Zoom still retains the files.",
+    "sources": [
+      "https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0062627",
+      "https://developers.zoom.us/docs/api/meetings/"
+    ]
+  },
+  {
+    "id": "ARC-03",
+    "title": "Different recording IDs share one destination and can be skipped or overwritten",
+    "severity": "P0",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "file_manager.py:36-78",
+      "scheduler.py:323-366,372-405",
+      "zoom_api.py:266-276",
+      "stats_manager.py:168-185"
+    ],
+    "description": "A destination consists of account display name, meeting date and sanitized topic. Equal sizes cause an unverified skip. Different sizes lead to replacement. File and meeting IDs are absent from the path.",
+    "evidence": "Two segments of the same meeting yielded one download and one skip. Two recurring instances with different file IDs and sizes yielded two successes and two DB flags but only the second file remained. A same-sized file of arbitrary bytes also counted as a skip.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "Distinct files map to the same date/account/topic, including normalized spaces, punctuation, case on case-insensitive volumes, truncation, or repeated meeting titles.",
+    "user_impact": "Unique conversations or segments can be missing even though the job reports success.",
+    "operational_impact": "Multiple successful ledger entries can point to the same physical file. Historical ownership can be ambiguous.",
+    "recommended_remediation": "Reserve a unique destination per stable recording identity in a transaction. Keep an unused readable legacy path for the first owner, then use a deterministic ID suffix for conflicts. Verify ownership and integrity before treating existing content as archived.",
+    "alternatives": "New recordings could use an immutable ID-based layout while retaining old paths and a read-only legacy index.",
+    "complexity": "High",
+    "regression_risks": "Never infer a legacy owner's ID solely from date, topic or size. Serialize concurrent claims and preserve Unicode display names.",
+    "related_tests": [
+      "test_two_segments_equal_size_silently_skip",
+      "test_recurring_instances_different_sizes_overwrite",
+      "test_existing_same_size_invalid_bytes_skipped",
+      "test_filename_boundaries"
+    ],
+    "acceptance_criteria": "Every distinct ID has a distinct verified archive object, repeat runs change no verified bytes, and all ambiguous legacy files remain intact.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://docs.python.org/3/library/os.html#os.replace"
+    ]
+  },
+  {
+    "id": "ARC-04",
+    "title": "Failed downloads delete a pre-existing recording",
+    "severity": "P0",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:249-288",
+      "scheduler.py:372-395,408-417",
+      "file_manager.py:117-123"
+    ],
+    "description": "The media client stages data but publishes before validation. On a retryable exception the scheduler deletes the final path, including any older file that the client never touched.",
+    "evidence": "After a valid fixture was archived, a colliding download hit a connection error before receiving data. The previous file disappeared. Returning HTML as a new payload first replaced and then deleted the previous file. The first ID retained its downloaded flag.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "An existing destination differs from incoming expected size and the new transfer or validation fails.",
+    "user_impact": "A previously working local copy can be destroyed, including the last available copy after cloud retention.",
+    "operational_impact": "Retries erase forensic evidence and leave stale completion records.",
+    "recommended_remediation": "Keep ownership of the private stage through validation. On failure remove only that stage. Publish a verified candidate to an exclusively allocated destination without clobbering an unrelated file; commit the ledger afterward.",
+    "alternatives": "If a verified replacement is explicitly requested in a later repair workflow, retain and verify the predecessor until an atomic swap and confirmation succeed.",
+    "complexity": "Medium",
+    "regression_risks": "A check-then-replace sequence is still racy across processes. Handle failure between publish and database commit.",
+    "related_tests": [
+      "test_network_failure_deletes_prior_file",
+      "test_html_after_valid_file_removes_predecessor",
+      "test_permissions_and_disk_full"
+    ],
+    "acceptance_criteria": "An existing verified file is byte-identical after HTTP, ENOSPC, permission and validation failures or competing writers.",
+    "sources": [
+      "https://docs.python.org/3/library/os.html#os.replace",
+      "https://requests.readthedocs.io/en/latest/user/quickstart/"
+    ]
+  },
+  {
+    "id": "ARC-05",
+    "title": "A recording with no decodable audio can be reported and indexed as complete",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:259-276",
+      "scheduler.py:378-405",
+      "file_manager.py:80-115"
+    ],
+    "description": "The size check only logs a warning. Nonempty MP4 metadata that Mutagen can parse satisfies validation even when the media payload is missing.",
+    "evidence": "A synthetic AAC fast-start M4A had its entire mdat atom removed. The advertised size remained the full file size. The job reported success and one download, the database recorded completion, and FFmpeg emitted zero PCM bytes. The intact control emitted audio.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "A response ends successfully at an invalid boundary or contains parseable metadata without corresponding media. Clean transport framing alone cannot detect a wrong response body.",
+    "user_impact": "An apparently archived recording can be unplayable.",
+    "operational_impact": "Later runs trust the completion flag and may never retrieve a good copy.",
+    "recommended_remediation": "Validate reliable positive expected bytes before publish. Confirm that an audio track has samples within the staged media extents and playable content. Record measured size and a local digest. Reject invalid candidates and keep them retryable.",
+    "alternatives": "Use decoding targeted to unknown-size, suspect or high-value files; evaluate full decoding cost. Content type and a local hash alone cannot prove authenticity or completeness.",
+    "complexity": "Medium",
+    "regression_risks": "Upstream size changes or content transformations need an explicit discrepancy state. Duration is approximate, especially for segments.",
+    "related_tests": [
+      "test_metadata_only_file_reported_downloaded",
+      "test_valid_download_repeat_and_restart",
+      "test_invalid_media_after_promotion_and_same_size_restart"
+    ],
+    "acceptance_criteria": "A zero-packet, truncated, HTML, JSON, empty or known-size-mismatched candidate never increments successful downloads; a valid file passes and remains readable after restart.",
+    "sources": [
+      "https://mutagen.readthedocs.io/en/latest/api/mp4.html",
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://requests.readthedocs.io/en/latest/user/quickstart/"
+    ]
+  },
+  {
+    "id": "ARC-06",
+    "title": "Download flags suppress recovery when the archive file is absent",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:333-344",
+      "stats_manager.py:168-185",
+      "config_manager.py:258-265"
+    ],
+    "description": "The DB and legacy branches check recording ID completion without verifying the indexed path, archive root or file size. Missing files are indistinguishable from valid archives.",
+    "evidence": "After an ordinary successful download, deleting the synthetic file led to a successful skip. Selecting a new empty archive root also yielded a skip and no file in the new root.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "A file is removed, mount changes, archive-root selection changes or an earlier collision invalidates the index.",
+    "user_impact": "The archive can lack a recording while every subsequent run treats it as present.",
+    "operational_impact": "Moving or restoring an archive requires external reconciliation; re-downloading to another root implicitly may be undesirable.",
+    "recommended_remediation": "Track stable archive-root identity, validated path, size and verification timestamp. Distinguish unavailable storage from missing files. Reconcile known objects and show repair choices for moved roots.",
+    "alternatives": "A deliberate multi-root archive can continue recognizing old locations if verified online. Provide a read-only inventory with ambiguous/missing states before any repair.",
+    "complexity": "Medium",
+    "regression_risks": "An unmounted share must not trigger writes into the local mountpoint or a mass download. Respect intentional moves and rename aliases.",
+    "related_tests": [
+      "test_missing_file_and_changed_archive_root_still_skipped",
+      "test_valid_download_repeat_and_restart"
+    ],
+    "acceptance_criteria": "Lost or inaccessible local content produces an actionable status; a moved, verified file can be re-associated without renaming it or downloading it again.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://docs.python.org/3/library/os.html#os.replace"
+    ]
+  },
+  {
+    "id": "ARC-07",
+    "title": "Download All stops after two empty months even if older recordings remain",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:243-246,285-301,480-525",
+      "templates/manual_run.html:44-54"
+    ],
+    "description": "Manual all-history mode stops after two consecutive months without meetings and has a fixed 120-month ceiling. A partial current month counts toward the two.",
+    "evidence": "On March 1 the mock provider held a January recording. The manual all-history run queried March 1 and leap-year February, stopped and reported zero downloads with success.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "The host has seasonal use, is a new account here, or has a long gap in the cloud inventory.",
+    "user_impact": "The advertised full backfill can omit older audio.",
+    "operational_impact": "Manual recovery offers false assurance when the oldest date reached is unknown to the administrator.",
+    "recommended_remediation": "Require an explicit lower date or verified retention boundary and query every month to it. Persist progress and mark any unscanned portion as such.",
+    "alternatives": "Provide an inexpensive recent scan mode whose label accurately states its stopping rule.",
+    "complexity": "Medium",
+    "regression_risks": "An unlimited first backfill can exhaust quotas; chunk work and resume it.",
+    "related_tests": [
+      "test_all_stops_before_sparse_older_month",
+      "test_late_file_and_extended_outage_not_revisited"
+    ],
+    "acceptance_criteria": "A January recording is recovered through two empty months. The interface identifies the exact verified date span and incomplete intervals.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://developers.zoom.us/docs/api/pagination/"
+    ]
+  },
+  {
+    "id": "ARC-08",
+    "title": "Malformed or partial discovery responses can discard work or report an empty success",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:175-201",
+      "scheduler.py:258-283,317-331,358-376,442-449",
+      "stats_manager.py:144-147,168-176"
+    ],
+    "description": "Missing meetings defaults to an empty page, missing IDs collapse to one empty session key, and absent URLs raise an unhandled per-file ValueError. A late page failure discards prior page results for archival. A repeated nonempty continuation token has no cycle guard.",
+    "evidence": "A success body reporting 12 total records without meetings was accepted as empty. Invalid JSON failed the account. A missing URL before a valid sibling prevented all media GETs. Two ID-less items produced one success, one skip and no durable completed ID. A failed page two prevented page one's item from downloading.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "Provider returns an incomplete object, unexpected schema, expired page token or omitted locator. These are injected fault conditions, not evidence about live response frequency.",
+    "user_impact": "One malformed item can hide unrelated recordings or produce impossible success counts.",
+    "operational_impact": "Operators cannot reliably distinguish an empty interval from an unusable response, or resume at the last known good page.",
+    "recommended_remediation": "Validate page shape and required fields. Persist discovered valid items page by page, isolate malformed items, detect token cycles/count inconsistencies, and checkpoint only fully enumerated windows. Re-list a rejected page safely with idempotent ingestion.",
+    "alternatives": "Retain raw schema diagnostics in redacted form without personal data. Retry with a fresh date-range request if the continuation has expired.",
+    "complexity": "Medium",
+    "regression_risks": "A live collection may change while paging; treat count mismatch as an incomplete inventory and reconcile before alleging loss.",
+    "related_tests": [
+      "test_empty_body_is_success_but_malformed_json_is_error",
+      "test_missing_url_prevents_following_ready_sibling",
+      "test_missing_ids_are_collapsed_and_not_persisted",
+      "test_page_two_failure_discards_page_one"
+    ],
+    "acceptance_criteria": "No incomplete page marks an interval complete; a malformed file does not suppress a valid sibling; absent IDs cannot produce completed entries.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://developers.zoom.us/docs/api/pagination/"
+    ]
+  },
+  {
+    "id": "ARC-09",
+    "title": "Media retries repeat stale URLs or credentials and disregard provider backoff",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:63-95,119-151,250-275",
+      "scheduler.py:368-376,408-428"
+    ],
+    "description": "JSON API calls refresh after 401 and retry on 429/5xx. Media GETs use a separate code path; outer retries reuse the same locator with fixed waits. Discovery caps numeric Retry-After at 60 seconds, even when the provider specifies longer.",
+    "evidence": "Three media 401 responses produced three GETs against one URL and only one token request and listing. The JSON retry test received Retry-After 120 and slept 60. The interrupted stream, quota exhaustion and ENOSPC cases all ended without durable retry state.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "A locator goes stale, a token is invalidated before its cached expiry, or a tenant rate limit outlasts the in-process attempts.",
+    "user_impact": "Recoverable recordings can be abandoned until a manual rerun.",
+    "operational_impact": "Identical requests consume quota and delay later accounts. Repeated permanent 403/404 media errors add no useful information.",
+    "recommended_remediation": "Classify failures by operation. Refresh a 401 token once, re-list for a stale locator, honor Retry-After, durably schedule retries and record the final response class. Distinguish unavailable content from authorization failure.",
+    "alternatives": "Keep the memory-only 100-second token renewal margin. Back off by host/account with a retry budget to avoid blocking independent tenants.",
+    "complexity": "Medium",
+    "regression_risks": "Do not repeatedly mint tokens or assume every 404 means permanent deletion. Avoid caching media URLs as identity.",
+    "related_tests": [
+      "test_expired_link_reuses_url_and_cached_token",
+      "test_exhausted_rate_limit",
+      "test_transient_and_permanent_list_errors",
+      "test_interrupted_stream_cleans_stage"
+    ],
+    "acceptance_criteria": "A stale credential or locator can recover using fresh data, retry scheduling respects a 120-second server delay, and unrecoverable files are visible by identity.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/using-zoom-apis/",
+      "https://developers.zoom.us/docs/api/rate-limits/",
+      "https://requests.readthedocs.io/en/latest/user/quickstart/"
+    ]
+  },
+  {
+    "id": "ARC-10",
+    "title": "Participant collection treats incomplete pages as complete and misaddresses some instances",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:297-330",
+      "stats_collector.py:27-48",
+      "scheduler.py:303-315"
+    ],
+    "description": "Instance UUIDs are inserted raw into the path. The endpoint requires double encoding when the UUID contains a slash. An HTTP failure returns the list accumulated so far with no completeness signal.",
+    "evidence": "A page of participants followed by a 403 yielded one participant as a normal result. The captured path contained an unencoded slash in a synthetic meeting identifier.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "A valid meeting UUID contains a slash or a later participant page fails, including due to missing permission or retention limits.",
+    "user_impact": "Attendance totals can appear complete while omitting people.",
+    "operational_impact": "Optional collection consumes time ahead of archival. The recording list remains the primary archive dependency.",
+    "recommended_remediation": "Normalize and encode the occurrence ID per this endpoint. Preserve a separate completion state for attendance and commit a replacement snapshot only on a complete, successful enumeration. Move optional work behind archive work.",
+    "alternatives": "Skip participant collection when disabled or unpermitted; show unavailable instead of a zero observed count.",
+    "complexity": "Low to medium",
+    "regression_risks": "Do not double-encode every arbitrary parameter or accidentally change the semantics of a numeric recurring meeting ID.",
+    "related_tests": [
+      "test_partial_participant_page_read_as_complete"
+    ],
+    "acceptance_criteria": "Slash-containing instances use the documented encoding; a later page error leaves prior verified attendance intact and reports incomplete.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://developers.zoom.us/docs/api/using-zoom-apis/"
+    ]
+  },
+  {
+    "id": "ARC-11",
+    "title": "Segment storage date silently uses meeting start rather than the file start",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:268-279,351-358,528-545",
+      "stats_manager.py:140-158"
+    ],
+    "description": "The scheduler ignores each file's recording_start and takes the date of meeting.start_time directly. An absent/malformed date falls back to the requested date or host-local yesterday.",
+    "evidence": "A meeting starting February 29 at 23:50 UTC had a file starting March 1 at 00:10 UTC. The file was filed under February 29.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "Meetings cross midnight, sessions span days or an administrator expects the local recording date; the current date policy is undocumented.",
+    "user_impact": "A recording may be difficult to locate by the date its audio began.",
+    "operational_impact": "Late segments are grouped with previous-day segments, increasing filename collisions.",
+    "recommended_remediation": "Define the archive-day policy explicitly. Persist both meeting and file UTC instants, handle absent values explicitly and apply a configured display timezone. Preserve established on-disk paths unless a migration is expressly chosen.",
+    "alternatives": "Keeping meeting-day grouping is defensible if clearly labeled and indexed by the true segment start as well.",
+    "complexity": "Low to medium",
+    "regression_risks": "Changing the date policy without an index risks duplicate files. Do not move historical files as part of enabling better metadata.",
+    "related_tests": [
+      "test_file_organized_by_meeting_day_across_midnight"
+    ],
+    "acceptance_criteria": "Cross-midnight files expose both timestamps and are searchable under their actual segment day; storage and UI follow the documented date policy.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://docs.python.org/3/library/zoneinfo.html"
+    ]
+  },
+  {
+    "id": "ARC-12",
+    "title": "Filename character truncation can still exceed filesystem byte limits",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "file_manager.py:35-62",
+      "scheduler.py:351-362,408-428"
+    ],
+    "description": "The 200-character truncation counts Python characters before a date prefix and extension. On byte-limited native filesystems, multibyte Unicode titles can exceed a component's limit.",
+    "evidence": "The ordinary long-Unicode fixture generated a UTF-8 component exceeding 255 bytes. Accents and apostrophes survived. A topic equal to CON yielded an ordinary date-prefixed filename. Storage limits and normalized equivalence vary by filesystem.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "A long multibyte title is archived on a filesystem with a component byte limit (e.g. a 255-byte volume).",
+    "user_impact": "A legitimate title can prevent saving a recording.",
+    "operational_impact": "Retries repeat the same invalid destination until the naming policy changes.",
+    "recommended_remediation": "Budget filename bytes/code units for the target filesystem, date, suffix and extension; truncate safely at character boundaries. Reserve a deterministic identity suffix and preserve the original title as metadata.",
+    "alternatives": "Keep legacy names for existing objects. Supply an ID-only safe fallback when the display name cannot be represented.",
+    "complexity": "Low",
+    "regression_risks": "Normalization and truncation can create new collisions. Include combining accents and case-folding volumes.",
+    "related_tests": [
+      "test_filename_boundaries"
+    ],
+    "acceptance_criteria": "A multibyte title at or beyond component limits archives uniquely on supported filesystems and the full original title remains accessible.",
+    "sources": [
+      "https://man7.org/linux/man-pages/man7/filename.7.html",
+      "https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file"
+    ]
+  },
+  {
+    "id": "ARC-13",
+    "title": "Abrupt termination leaves stages and can bypass validation on restart",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "zoom_api.py:249-288",
+      "scheduler.py:356-386",
+      "file_manager.py:71-101"
+    ],
+    "description": "The stage is cleaned only when Python catches a normal exception. Publishing before validation opens a crash interval where the next run's size-only skip bypasses validation entirely.",
+    "evidence": "An isolated child exiting during a staged write left a .tmp file across an ordinary rerun. Injected SystemExit after promotion but before validation left a three-byte JSON file; restart reported a successful matching-size skip with no durable download row.",
+    "reproduction": "Run the named cases in docs/audit/tests/recording_probes.py against a disposable checkout using the command in RECORDING-RELIABILITY.md. ",
+    "conditions": "Service termination or power interruption during the write, or between promotion, validation and ledger completion.",
+    "user_impact": "Invalid content may be shown in the archive and never fetched again; repeated crashes can fill storage with orphan files.",
+    "operational_impact": "There is no startup recovery of staged or orphaned objects or safe way to decide which interrupted stage belongs to a live owner.",
+    "recommended_remediation": "Store operation ownership and a recoverable state; validate before publish. Reconcile crash windows after obtaining an exclusive lease; remove only recognized, expired private stages after checking ownership.",
+    "alternatives": "Quarantine ambiguous legacy orphans for review. Consider fsync staging and parent directory where required by the qualified storage durability policy.",
+    "complexity": "Medium",
+    "regression_risks": "Automated cleanup must respect concurrent workers, slow shares and pre-existing archives. Filesystem rename durability varies.",
+    "related_tests": [
+      "test_abrupt_exit_leaves_unowned_stage_after_restart",
+      "test_invalid_media_after_promotion_and_same_size_restart",
+      "test_interrupted_stream_cleans_stage"
+    ],
+    "acceptance_criteria": "Forced stops at write, validate, publish and commit converge to one verified object or a visible pending retry and never delete earlier verified bytes.",
+    "sources": [
+      "https://docs.python.org/3/library/os.html#os.replace",
+      "https://mutagen.readthedocs.io/en/latest/api/mp4.html"
+    ]
+  }
+]

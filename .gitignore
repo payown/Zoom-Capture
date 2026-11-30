@@ -3,6 +3,9 @@ config.json
 config.json.lock
 .env
 
+# SQLite database
+*.db
+
 # Email directory
 emails/
 

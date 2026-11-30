@@ -1,0 +1,391 @@
+[
+  {
+    "id": "OPS-01",
+    "title": "A restarted scheduler advertises future jobs that its executor rejects",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:78-120,136-144,596-607",
+      "app.py:645-664",
+      "templates/dashboard.html:12-30"
+    ],
+    "description": "Stop then Start reuses a shut-down thread pool. Status uses a local flag and the trigger’s future timestamp.",
+    "evidence": "An immediate job fired before Stop. After Start APScheduler logged a submission error, the callback did not fire, and status still returned active with a future time. Observed on 3.11.2 and 3.11.3.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_06_scheduler_lifecycle_restart.",
+    "conditions": "Administrator uses the dashboard Stop and Start in the same process.",
+    "user_impact": "Scheduled captures can cease indefinitely while appearing healthy.",
+    "operational_impact": "Schedulers, web checks and process supervisors disagree about health.",
+    "recommended_remediation": "Implement pause/resume for a paused schedule or construct a fresh scheduler after shutdown. Persist intended state and last dispatched/completed tick. Surface submission and misfire events.",
+    "alternatives": "A dedicated supervised single worker can own the scheduler.",
+    "complexity": "Medium",
+    "regression_risks": "Preserve edits made while paused and avoid duplicate registration on restart.",
+    "related_tests": [
+      "test_06_scheduler_lifecycle_restart"
+    ],
+    "acceptance_criteria": "Multiple stop/start cycles each dispatch exactly one due job. An injected executor failure marks scheduler unhealthy.",
+    "sources": [
+      "https://apscheduler.readthedocs.io/en/3.x/userguide.html"
+    ]
+  },
+  {
+    "id": "OPS-02",
+    "title": "Manual and scheduled runs can write concurrently and mask active work",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:83-90,146-181,464-473",
+      "app.py:610-634"
+    ],
+    "description": "Admission checks and the worker’s running flag occupy separate critical sections. Cron calls the worker directly. State and locks belong to one process.",
+    "evidence": "Two manual requests were admitted before dispatch. A scheduled callable entered while a manual worker waited and reset is_running while the manual worker remained active.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_05_two_manual_jobs_accepted_before_workers_start and test_17_manual_and_scheduled_overlap_and_midrun_edit.",
+    "conditions": "Two browsers, a manual run crossing cron time, or independent scheduler processes.",
+    "user_impact": "Runs can target the same artifact and a user may be told work finished early.",
+    "operational_impact": "Run counters, archive paths, database writes and callbacks can interfere.",
+    "recommended_remediation": "Atomically claim pending work in a durable store. Deduplicate each archival identity and lease each attempt. Return the committed run ID to its caller.",
+    "alternatives": "An interprocess singleton gate works as an interim measure with explicit busy feedback.",
+    "complexity": "High",
+    "regression_risks": "A leaked mutex or stale lease could block recovery.",
+    "related_tests": [
+      "test_05_two_manual_jobs_accepted_before_workers_start",
+      "test_17_manual_and_scheduled_overlap_and_midrun_edit"
+    ],
+    "acceptance_criteria": "Submit concurrently from two clients and a scheduled tick in two workers. Each identity has one owner, each accepted run a durable terminal state.",
+    "sources": [
+      "https://apscheduler.readthedocs.io/en/3.x/userguide.html",
+      "https://docs.python.org/3.13/library/sqlite3.html"
+    ]
+  },
+  {
+    "id": "CFG-01",
+    "title": "Concurrent settings and account edits can erase each other",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "config_manager.py:98-154,166-283",
+      "app.py:327-341",
+      "stats_manager.py:96-124"
+    ],
+    "description": "Each load and save holds a file lock; business operations release it between snapshot and replacement.",
+    "evidence": "Two ConfigManager instances both returned success. Exactly one of the new account or the changed schedule survived. A forced replace failure separately preserved old bytes.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_03_lost_update_two_separately_locked_writers and test_02_failed_config_replace_keeps_prior_bytes.",
+    "conditions": "A configuration edit overlaps another edit, startup migration or a job’s timestamp update.",
+    "user_impact": "A newly configured account or changed credential/settings can disappear.",
+    "operational_impact": "The next job uses stale configuration with no conflict notification.",
+    "recommended_remediation": "Hold the same interprocess lock from read through validation, mutation and replacement. Include duplicate checks and first-time initialization in the transaction.",
+    "alternatives": "Versioned compare-and-swap can provide explicit conflicts to UI callers.",
+    "complexity": "Medium",
+    "regression_risks": "Nested lock use, decryption or a stale saved snapshot can reintroduce loss.",
+    "related_tests": [
+      "test_03_lost_update_two_separately_locked_writers",
+      "test_02_failed_config_replace_keeps_prior_bytes"
+    ],
+    "acceptance_criteria": "Parallel writers in threads and processes preserve unrelated changes and generate visible conflicts for incompatible edits.",
+    "sources": [
+      "https://py-filelock.readthedocs.io/en/latest/",
+      "https://docs.python.org/3.13/library/os.html#os.replace"
+    ]
+  },
+  {
+    "id": "CFG-02",
+    "title": "Invalid configuration can prevent startup or silently diverge from the active schedule",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "config_manager.py:123-153,184-199,233-243",
+      "app.py:433-468,787-792",
+      "scheduler.py:93-105,122-135,609-617"
+    ],
+    "description": "Loading backfills keys but does not validate root/field types or recover previous settings. An empty run time can be persisted. The reschedule wrapper absorbs failures.",
+    "evidence": "Empty/malformed JSON and a null accounts field raise. An empty time made scheduler start raise. A forced reschedule failure returned normally with the old job. A valid active time update worked.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_04_malformed_json_and_schema and test_14_invalid_settings_and_clock_change and test_13_browser_to_scheduler_workflow.",
+    "conditions": "Damaged or legacy config, invalid client payload or scheduler error while saving settings.",
+    "user_impact": "Configuration or web startup can fail, or the indicated run time may never take effect.",
+    "operational_impact": "A supervisor can restart a failing service indefinitely. No last-known-good recovery or effective-time signal.",
+    "recommended_remediation": "Validate a versioned config at read and mutation boundaries, retain a restricted verified backup and report a typed startup/schedule error. Confirm effective schedule before acknowledging a change.",
+    "alternatives": "Allow read-only diagnostic startup with an explicit recovery command.",
+    "complexity": "Medium",
+    "regression_risks": "An over-strict schema could reject legitimate old fields or silently reset credentials.",
+    "related_tests": [
+      "test_04_malformed_json_and_schema",
+      "test_14_invalid_settings_and_clock_change",
+      "test_13_browser_to_scheduler_workflow"
+    ],
+    "acceptance_criteria": "Valid legacy and unknown fields round-trip. Invalid payloads return field errors and preserve both the old file and active schedule. Corrupt files are preserved for recovery.",
+    "sources": [
+      "https://docs.python.org/3.13/library/json.html",
+      "https://apscheduler.readthedocs.io/en/3.x/userguide.html"
+    ]
+  },
+  {
+    "id": "DB-01",
+    "title": "Startup migration discards unmigrated entries and freezes incomplete metadata",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "app.py:47-51",
+      "stats_manager.py:91-127,130-174",
+      "config_manager.py:123-134"
+    ],
+    "description": "Migration counts ignored inserts, skips errors and removes the entire historical list after any apparent success. Later insert-or-ignore never fills missing metadata.",
+    "evidence": "A good entry plus a malformed entry lost the latter. A pre-existing discovery row plus legacy success counted as migrated but remained undownloaded. A migrated row did not acquire its meeting UUID on rediscovery.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_09_migration_drops_unaccepted_legacy_entry and test_10_migration_conflict_and_metadata_never_enriched.",
+    "conditions": "Upgrade with mixed or overlapping legacy records, interruption/retry, or rediscovery of a migrated ID.",
+    "user_impact": "Archival history and associations may be lost even though the media remains on disk.",
+    "operational_impact": "Downgrade to the old application only sees the emptied JSON list. Reports can omit migrated files.",
+    "recommended_remediation": "Back up both stores, version the migration and upsert/verify every row before retiring any legacy record. Keep unresolved entries for review. Support safe reruns and metadata enrichment.",
+    "alternatives": "Stage an immutable migration manifest and switch readers only after verification.",
+    "complexity": "Medium",
+    "regression_risks": "Incorrectly merging similar IDs can falsely mark new media archived.",
+    "related_tests": [
+      "test_09_migration_drops_unaccepted_legacy_entry",
+      "test_10_migration_conflict_and_metadata_never_enriched"
+    ],
+    "acceptance_criteria": "Originals survive failures and rollback. Seed conflicts, corrupt entries and repeated imports yield exact accepted, unresolved and verified counts.",
+    "sources": [
+      "https://docs.python.org/3.13/library/sqlite3.html",
+      "https://sqlite.org/wal.html"
+    ]
+  },
+  {
+    "id": "OPS-03",
+    "title": "Success timestamps and logs cannot reconstruct account coverage",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:317-321,419-454,463-477,547-594",
+      "config_manager.py:278-284",
+      "templates/accounts.html:39-42",
+      "app.py:555-580"
+    ],
+    "description": "Empty discoveries bypass the account timestamp; a finished loop updates it after download failures. Completed runs exist chiefly in process memory. The daily log collapses successes to counts and errors to categories.",
+    "evidence": "A run with zero successful downloads and a failed file updated last_successful_run. A successful empty account stayed at Never. Reconstructing the scheduler erased last_run. Logs contain no durable mapping of run ID, expected identities, result, and attempt.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_13_browser_to_scheduler_workflow and test_16_account_failure_marked_last_success.",
+    "conditions": "Partial account failure, healthy empty account, restart, or a retrospective investigation.",
+    "user_impact": "An administrator cannot establish when each account was last completely and successfully archived.",
+    "operational_impact": "Distinct events that need a retry, healthy empty results and missing discovery can be confused weeks later.",
+    "recommended_remediation": "Persist run/account/window outcomes, a last complete and last attempted time, per-file dispositions and redacted actionable reasons. Drive the dashboard and exports from the same records.",
+    "alternatives": "Write an append-only structured event journal with explicit completion markers.",
+    "complexity": "Medium",
+    "regression_risks": "Legacy timestamps cannot be upgraded into proof of complete coverage.",
+    "related_tests": [
+      "test_13_browser_to_scheduler_workflow",
+      "test_16_account_failure_marked_last_success"
+    ],
+    "acceptance_criteria": "Zero-result success, partial, failed, skipped and unknown remain distinguishable across restart and can be traced from run to file.",
+    "sources": [
+      "https://docs.python.org/3.13/library/sqlite3.html",
+      "https://docs.python.org/3.13/library/logging.handlers.html"
+    ]
+  },
+  {
+    "id": "OPS-04",
+    "title": "Daily logger keeps an obsolete directory and can fail after success is published",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:463-473,547-594",
+      "app.py:555-603"
+    ],
+    "description": "A logger named solely for the current date retains its first file handler. Each new day adds another registered handler without closing older ones. Rotation limits siblings for one date only.",
+    "evidence": "Two writes on one date following a log-path change both went to the old directory. A file in place of the log directory caused the finalizer to raise after status reported success.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_12_log_path_change_and_failure_after_success.",
+    "conditions": "Path changes on the same date, an unavailable log volume, or long unattended use.",
+    "user_impact": "The log viewer can show no entry when work took place or can omit an evidence-write failure.",
+    "operational_impact": "Long-lived service holds obsolete file handles. No date retention policy exists. Rotated siblings are absent from the viewer.",
+    "recommended_remediation": "Use a bounded handler lifecycle and immutable run events. Close/rebind on path changes and report persistence failures separately from media results. Provide dated retention and access to rotated history.",
+    "alternatives": "Use managed service logging plus a structured run ledger.",
+    "complexity": "Medium",
+    "regression_risks": "Changing the output format can break existing log readers.",
+    "related_tests": [
+      "test_12_log_path_change_and_failure_after_success"
+    ],
+    "acceptance_criteria": "Old handlers close, the new path receives the next entry, rotation remains browsable and failure to persist a result is visible.",
+    "sources": [
+      "https://docs.python.org/3.13/library/logging.handlers.html"
+    ]
+  },
+  {
+    "id": "OPS-05",
+    "title": "Web process ownership makes unattended deployment fragile",
+    "severity": "P1",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "app.py:13,47-52,778-794",
+      "scheduler.py:78-116,146-165",
+      "services/zoom-archival.service:5-14",
+      "services/zoom-archival.plist:6-22"
+    ],
+    "description": "Service templates invoke Flask’s development server. WSGI import creates/migrates data and constructs a process-local scheduler, but only the script entry point starts scheduling. Multiple workers can each receive Start/run commands.",
+    "evidence": "Flask import in the disposable app presented an idle scheduler; explicit Start dispatched the real scheduled callable. Unit/plist parsing confirmed executable and restart policy. Native service behavior was inspected only.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_13_browser_to_scheduler_workflow and test_15_service_definition_syntax.",
+    "conditions": "Documented service deployment, moving to WSGI, restart during a manual download or multiple workers.",
+    "user_impact": "The dashboard may be reachable with no scheduled archive, or different sessions may observe different jobs.",
+    "operational_impact": "Restart/KeepAlive checks process liveness, not archival progress. Daemon manual threads have no shutdown drain or durable resumption.",
+    "recommended_remediation": "Use a production WSGI entry point and exactly one supervised worker; move migrations to controlled startup, coordinate status via the ledger, and implement bounded draining/checkpoints.",
+    "alternatives": "A supervised single process with explicit ownership is a short-term deployment option.",
+    "complexity": "High",
+    "regression_risks": "Starting both legacy and new workers would duplicate writes.",
+    "related_tests": [
+      "test_13_browser_to_scheduler_workflow",
+      "test_15_service_definition_syntax"
+    ],
+    "acceptance_criteria": "Native service boots, web restarts, multi-worker requests and TERM during staging leave exactly one owner; a stale heartbeat is visible.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/deploying/",
+      "https://apscheduler.readthedocs.io/en/3.x/userguide.html"
+    ]
+  },
+  {
+    "id": "OPS-06",
+    "title": "Wall-clock schedule and archive dates lack an explicit timezone policy",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:93-103,197-207,528-545",
+      "app.py:288-300",
+      "templates/settings.html:35-40"
+    ],
+    "description": "Cron uses host local time, yesterday uses the host calendar, and filenames use the date represented by Zoom’s meeting timestamp. No operator-selected IANA zone or daylight-transition policy is saved.",
+    "evidence": "At 02:30 on March 8 2026 the tested trigger represented 03:30 real local time; at 01:30 on November 1 it produced both folds an hour apart in LA and New York. 01:00 UTC on January 1 filed under January 1 despite both US zones still observing December 31.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_07_dst_and_archive_date and test_08_month_windows_and_leap_year.",
+    "conditions": "DST transition, host timezone move or a meeting near local midnight.",
+    "user_impact": "A run can fire at a surprising time and a file can be sought under the wrong local day.",
+    "operational_impact": "Unlabeled timestamps complicate recovery across date changes. The default afternoon time avoids the transition hour.",
+    "recommended_remediation": "Define scheduling, source query and filing calendars separately. Store UTC instants and an explicit IANA schedule zone, show named zones and make repeated ticks idempotent.",
+    "alternatives": "Retain UTC archival directory dates for backward compatibility and label/display them explicitly.",
+    "complexity": "Medium",
+    "regression_risks": "Reinterpreting old directories or cursors can create duplicates/gaps.",
+    "related_tests": [
+      "test_07_dst_and_archive_date",
+      "test_08_month_windows_and_leap_year"
+    ],
+    "acceptance_criteria": "Both US zones, both DST transitions, leap day and year rollover produce a documented schedule and complete source interval.",
+    "sources": [
+      "https://apscheduler.readthedocs.io/en/3.x/modules/triggers/cron.html"
+    ]
+  },
+  {
+    "id": "DB-02",
+    "title": "Statistics count file rows and attendance joins as independent meetings",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "stats_manager.py:187-207,211-273,274-286,304-317,330-345,373-419",
+      "app.py:676-772",
+      "templates/stats.html:235-272"
+    ],
+    "description": "Duration is duplicated per file or combined with SUM(DISTINCT duration). Attendance is appended on each collection and joined once per recording. Meeting export uses any downloaded file for Yes. End-date text excludes the final second with a UTC suffix.",
+    "evidence": "Two 30-minute meetings with three file rows showed 90 minutes overall and 30 minutes in daily totals. One 60-second attendance returned 240 seconds after two collections/two files. A partially archived meeting was flagged downloaded; a 23:59:59Z occurrence was omitted by meetings range.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_11_stats_granularity_and_repeated_attendance and test_18_sqlite_transaction_visibility_and_date_boundary.",
+    "conditions": "Multiple files per meeting, repeated discovery, equal-duration meetings, scoped exports or UTC boundary.",
+    "user_impact": "Attendance reports and completeness claims can be wrong even when all queries succeed.",
+    "operational_impact": "Comparisons between daily totals, account totals and exports are unreliable.",
+    "recommended_remediation": "Aggregate once per occurrence, upsert unique attendance intervals, use half-open UTC ranges and distinguish no/partial/all eligible files verified. Coordinate with UI-06 on displayed and export scope.",
+    "alternatives": "Mark historic estimates as incomplete where distinct attendance cannot be reconstructed.",
+    "complexity": "Medium",
+    "regression_risks": "Legitimate reconnects, multiple hosts and split files must remain distinct.",
+    "related_tests": [
+      "test_11_stats_granularity_and_repeated_attendance",
+      "test_18_sqlite_transaction_visibility_and_date_boundary"
+    ],
+    "acceptance_criteria": "The fixture yields 60 meeting-minutes and 60 attendance-seconds; filtered exports and UI agree on complete, partial and boundary-day rows.",
+    "sources": [
+      "https://docs.python.org/3.13/library/sqlite3.html"
+    ]
+  },
+  {
+    "id": "DB-03",
+    "title": "Web readers and background writers share one SQLite transaction context",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "stats_manager.py:65-75,130-178,187-211",
+      "app.py:47-52,676-773"
+    ],
+    "description": "The application-global manager creates one connection with check_same_thread disabled and no transaction ownership. WAL isolates connections; all threads here can see the same uncommitted writes.",
+    "evidence": "A second thread’s real get_summary read one uncommitted meeting on the shared connection. After rollback the meeting disappeared. The audit did not observe database file corruption.",
+    "reproduction": "Run the isolated operations.py suite in TEST-RESULTS.md and inspect test_18_sqlite_transaction_visibility_and_date_boundary.",
+    "conditions": "An HTTP stats request overlaps an unfinished batch, or two background writers overlap.",
+    "user_impact": "Statistics or archival decisions can observe data which disappears.",
+    "operational_impact": "Interleaved writes and unrelated commits share a transaction boundary and make deterministic recovery difficult.",
+    "recommended_remediation": "Use request/worker-local connections and explicit short transaction boundaries. Serialize state transitions with constraints and check affected rows.",
+    "alternatives": "A single database writer with isolated reader connections also fits this workload.",
+    "complexity": "Medium",
+    "regression_risks": "Holding write transactions across Zoom calls can starve other workers.",
+    "related_tests": [
+      "test_18_sqlite_transaction_visibility_and_date_boundary"
+    ],
+    "acceptance_criteria": "A second reader cannot see an uncommitted batch. Concurrent claims, commit failures and rollbacks affect only their owner.",
+    "sources": [
+      "https://docs.python.org/3.13/library/sqlite3.html",
+      "https://sqlite.org/wal.html"
+    ]
+  },
+  {
+    "id": "QA-01",
+    "title": "The baseline has no executable regression suite or CI gate",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through source inspection",
+    "affected_files": [
+      "requirements.txt",
+      "repository root and .github/workflows at baseline",
+      "scheduler.py:167-478",
+      "zoom_api.py:204-232"
+    ],
+    "description": "The original checkout has no project tests or workflow. The long worker duplicates audio selection from an unused client helper, making independent behavior changes hard to verify.",
+    "evidence": "Repository inventory and pytest collection found zero baseline tests. The audit fixtures then reproduced regressions at module and process boundaries.",
+    "reproduction": "Enumerate tracked and untracked source at the baseline and run the collection command in TEST-RESULTS.md.",
+    "conditions": "Any change to APIs, media publication, state migrations or package resolution.",
+    "user_impact": "A release can again lose recordings without an automated failure signal.",
+    "operational_impact": "Manual verification alone cannot exercise timing, media corruption and rollback boundaries reliably.",
+    "recommended_remediation": "Promote invariant-based offline regressions to CI. Extract pure eligibility and lifecycle transitions with injected clock, provider and storage. Keep audit observations of defects separate from desired passing behavior.",
+    "alternatives": "Keep the Flask/UI structure; test the existing entry points as integration contracts.",
+    "complexity": "Medium",
+    "regression_risks": "Copying characterization assertions verbatim would enshrine defects.",
+    "related_tests": [],
+    "acceptance_criteria": "A clean checkout runs regression tests on supported Python versions in CI; deliberately breaking collision/validation/catch-up guarantees fails CI.",
+    "sources": [
+      "https://docs.pytest.org/en/stable/explanation/goodpractices.html"
+    ]
+  },
+  {
+    "id": "IO-01",
+    "title": "Exceptional download cleanup may close a descriptor that another thread has acquired",
+    "severity": "P2",
+    "confidence": "Medium",
+    "confirmation_status": "Suspected, requiring further verification",
+    "affected_files": [
+      "zoom_api.py:253-288"
+    ],
+    "description": "The stream transfers ownership of a descriptor into os.fdopen. After that context closes it, the outer exception handler can close the same numerical descriptor again.",
+    "evidence": "Source tracing confirmed two cleanup owners on exceptions after fdopen. A cross-thread reuse in the interval is possible; no unrelated descriptor loss was observed.",
+    "reproduction": "Review descriptor ownership across the stream context, size read and replace failures. The current offline interruption test covers temp cleanup only.",
+    "conditions": "An exception after fdopen closes the descriptor, then another thread acquires the same descriptor number before the outer cleanup runs.",
+    "user_impact": "A separate concurrent I/O operation could fail unexpectedly.",
+    "operational_impact": "An intermittent I/O failure would be difficult to attribute to the original transfer.",
+    "recommended_remediation": "Give the open file one owner, use an explicit handoff and ensure outer cleanup unlinks only its own staging path.",
+    "alternatives": "Manage the created file directly as a named temporary file and define its lifetime explicitly across platforms.",
+    "complexity": "Low",
+    "regression_risks": "Windows may disallow replacing or deleting an open file; retain cleanup for failures before streaming starts.",
+    "related_tests": [
+      "test_interrupted_stream_cleans_stage"
+    ],
+    "acceptance_criteria": "Instrument descriptor ownership during pre-open, mid-stream and post-close failures; each allocated descriptor is closed by its owner exactly once.",
+    "sources": [
+      "https://docs.python.org/3.13/library/os.html#os.fdopen"
+    ]
+  }
+]

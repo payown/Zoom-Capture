@@ -1,0 +1,90 @@
+[
+  {
+    "id": "PERF-01",
+    "title": "A dashboard request synchronously scans and stats the entire archive",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "app.py:249-262",
+      "file_manager.py:125-157"
+    ],
+    "description": "Every server-rendered dashboard GET walks each date subtree and calls stat for every M4A. An exception is swallowed at the page, so unavailable totals can look like zeros.",
+    "evidence": "Three warm samples of the exact production helper for 20,000 one-byte files took 2296.85–2770.64 ms; the median was 2595.65 ms. Medians for 1000 and 10000 were 115.82 and 1223.29 ms.",
+    "reproduction": "Run scans in docs/audit/tests/performance.py and inspect the synchronous call in app.dashboard. File creation is outside the timed interval.",
+    "conditions": "A configured accessible archive with many files. Directory metadata latency and multiple dashboard viewers magnify the cost.",
+    "user_impact": "Opening the dashboard can take seconds before Flask renders its HTML.",
+    "operational_impact": "Each viewer repeats thousands of filesystem operations; a scan failure can return misleading empty totals.",
+    "recommended_remediation": "Cache a dated last successful inventory snapshot per storage root and refresh outside the request, including a read-only rescan for external edits. Report inaccessible or stale inventory distinctly.",
+    "alternatives": "Use a short-lived cached total as an interim fix. Derive verified counts from the durable archive index once it exists, with a separate last physical inventory timestamp.",
+    "complexity": "Low to medium",
+    "regression_risks": "A cache can misrepresent an unmounted or changed root; preserve separate filesystem and archive-ledger semantics.",
+    "related_tests": [
+      "performance.py::scans"
+    ],
+    "acceptance_criteria": "Repeated dashboard reads perform no per-recording filesystem calls; rescans pick up manually added/removed files and expose the most recent successful inventory timestamp.",
+    "sources": [
+      "https://docs.python.org/3.13/library/os.html#os.walk"
+    ]
+  },
+  {
+    "id": "PERF-02",
+    "title": "Optional attendance requests precede media processing on every repeated scan",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "scheduler.py:258-265,303-315,324-344",
+      "stats_collector.py:27-48",
+      "zoom_api.py:290-330"
+    ],
+    "description": "Occurrence IDs are deduplicated only within the current account's candidate list. The worker fetches attendance again for every rediscovered occurrence before it checks whether the media was previously completed.",
+    "evidence": "On mock repeated scans with five already-indexed meetings per account, one account issued five participant calls. Twenty accounts issued 100 participant calls, 20 list requests, 20 token requests, zero media GETs and 16 seconds of requested inter-meeting waits.",
+    "reproduction": "Run account_scaling in docs/audit/tests/performance.py. It uses the real scheduled worker, JSON parser, ingestion and SQL completion checks with an in-process HTTP transport and intercepted sleep.",
+    "conditions": "Statistics are enabled and previous file identities reappear during a rerun or backfill. On the working-tree app the stats manager is supplied by default.",
+    "user_impact": "A new recording waits behind optional work for its account and preceding accounts.",
+    "operational_impact": "Repeated attendance traffic consumes quota and worker time without changing archive completeness; list-token and participant-page retries can extend the delay.",
+    "recommended_remediation": "Move optional participant collection behind archive eligibility and download processing. Persist an attendance collection state per occurrence with an explicit retry/refresh policy; prioritize outstanding recordings.",
+    "alternatives": "For installations without attendance requirements, omit these calls entirely. Share the existing per-account HTTP session when requests are necessary.",
+    "complexity": "Medium",
+    "regression_risks": "Treating a partial or empty response as complete could freeze bad attendance. Preserve a distinct pending/unavailable state and deliberate refresh.",
+    "related_tests": [
+      "performance.py::account_scaling",
+      "test_partial_participant_page_read_as_complete"
+    ],
+    "acceptance_criteria": "Reprocessing 100 already-archived meetings with verified attendance produces zero new participant reads unless a refresh is due. Unavailable attendance cannot delay publication of ready audio.",
+    "sources": [
+      "https://developers.zoom.us/docs/api/meetings/",
+      "https://developers.zoom.us/docs/api/rate-limits/"
+    ]
+  },
+  {
+    "id": "PERF-03",
+    "title": "Log viewing and optional refresh rebuild the entire daily response",
+    "severity": "P2",
+    "confidence": "High",
+    "confirmation_status": "Confirmed through testing",
+    "affected_files": [
+      "app.py:556-580",
+      "templates/logs.html:49-77,94-103"
+    ],
+    "description": "The handler reads the entire active log and serializes the complete selection to JSON. The errors filter first allocates every line, and each optional 30-second refresh repeats the work even if the log is unchanged.",
+    "evidence": "For an 8 MiB log, the actual Flask handler created an 8,515,741-byte JSON response and peaked at 28.31 MiB of traced allocations. Filtering to 133,026 response bytes still peaked at 22.08 MiB.",
+    "reproduction": "Run log_view in docs/audit/tests/performance.py with synthetic 1 and 8 MiB daily files. Timing and memory are measured separately.",
+    "conditions": "Large active log, especially with an administrator running optional auto-refresh or several viewers.",
+    "user_impact": "The browser repeatedly receives and replaces a large log view; navigation can stall on slow links.",
+    "operational_impact": "Per-request work and process memory increase with the size of the active daily file even for a small filtered result.",
+    "recommended_remediation": "Serve a bounded initial tail with an accessible older-page control. Use a cursor and change detection for refresh; preserve full-file download and filtering. Reset the cursor when a file rotates.",
+    "alternatives": "If operational logs are consistently tiny, defer this after custody fixes. An explicit manual refresh and capped row count can be an interim improvement.",
+    "complexity": "Low to medium",
+    "regression_risks": "Paging and rotation must preserve line order and make older errors reachable; live updates should preserve keyboard position.",
+    "related_tests": [
+      "performance.py::log_view"
+    ],
+    "acceptance_criteria": "Loading or refreshing an unchanged large log sends a bounded or empty response; older lines and the full download remain accessible, including across rotation.",
+    "sources": [
+      "https://flask.palletsprojects.com/en/stable/api/#flask.json.jsonify",
+      "https://docs.python.org/3.13/library/tracemalloc.html"
+    ]
+  }
+]

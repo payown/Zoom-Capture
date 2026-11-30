@@ -23,6 +23,7 @@ from flask_limiter.util import get_remote_address
 from config_manager import ConfigManager
 from scheduler import SchedulerService
 from file_manager import FileManager
+from stats_manager import StatsManager
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
 
 # --- App Initialization ---
@@ -45,7 +46,10 @@ limiter = Limiter(
 )
 
 config_manager = ConfigManager()
-scheduler_service = SchedulerService(config_manager)
+stats_manager = StatsManager()
+stats_manager.init_db()
+stats_manager.migrate_from_config(config_manager)
+scheduler_service = SchedulerService(config_manager, stats_manager=stats_manager)
 
 
 # --- CSRF Protection ---
@@ -658,6 +662,115 @@ def api_stop_scheduler():
     except Exception as e:
         logging.getLogger(__name__).error("Failed to stop scheduler: %s", e)
         return jsonify({"error": "Failed to stop scheduler"}), 500
+
+
+# --- Stats ---
+
+@app.route("/stats")
+def stats_page():
+    """Statistics page with charts and export controls."""
+    accounts = [mask_account(a) for a in config_manager.get_accounts()]
+    return render_template("stats.html", accounts=accounts)
+
+
+@app.route("/api/stats/summary", methods=["GET"])
+def api_stats_summary():
+    """Return overall statistics summary."""
+    summary = stats_manager.get_summary()
+    accounts = config_manager.get_accounts()
+    summary["active_accounts"] = sum(1 for a in accounts if a.get("enabled"))
+    return jsonify(summary)
+
+
+@app.route("/api/stats/meetings", methods=["GET"])
+def api_stats_meetings():
+    """Return meeting-level stats with optional filters."""
+    from_date = request.args.get("from", "2020-01-01")
+    to_date = request.args.get("to", date.today().strftime("%Y-%m-%d"))
+    account_id = request.args.get("account_id")
+    meetings = stats_manager.get_meetings_by_date_range(from_date, to_date, account_id)
+    return jsonify(meetings)
+
+
+@app.route("/api/stats/daily", methods=["GET"])
+def api_stats_daily():
+    """Return daily aggregated stats for charts."""
+    from_date = request.args.get("from", (date.today() - timedelta(days=90)).strftime("%Y-%m-%d"))
+    to_date = request.args.get("to", date.today().strftime("%Y-%m-%d"))
+    daily = stats_manager.get_daily_stats(from_date, to_date)
+    return jsonify(daily)
+
+
+@app.route("/api/stats/topics", methods=["GET"])
+def api_stats_topics():
+    """Return top meeting topics by frequency."""
+    limit = request.args.get("limit", 20, type=int)
+    topics = stats_manager.get_top_topics(limit)
+    return jsonify(topics)
+
+
+@app.route("/api/stats/by-account", methods=["GET"])
+def api_stats_by_account():
+    """Return stats grouped by account."""
+    stats = stats_manager.get_stats_by_account()
+    # Enrich with account names
+    accounts = {a["id"]: a["custom_name"] for a in config_manager.get_accounts()}
+    for s in stats:
+        s["account_name"] = accounts.get(s["account_id"], s["account_id"])
+    return jsonify(stats)
+
+
+@app.route("/api/stats/meeting-types", methods=["GET"])
+def api_stats_meeting_types():
+    """Return meeting type distribution."""
+    return jsonify(stats_manager.get_meeting_type_distribution())
+
+
+@app.route("/api/stats/participants", methods=["GET"])
+def api_stats_participants():
+    """Return participant attendance summary."""
+    from_date = request.args.get("from", "2020-01-01")
+    to_date = request.args.get("to", date.today().strftime("%Y-%m-%d"))
+    participants = stats_manager.get_participant_summary(from_date, to_date)
+    return jsonify(participants)
+
+
+@app.route("/api/stats/export", methods=["GET"])
+def api_stats_export():
+    """Export stats data as CSV or JSON."""
+    fmt = request.args.get("format", "csv")
+    export_type = request.args.get("type", "meetings")
+    from_date = request.args.get("from", "2020-01-01")
+    to_date = request.args.get("to", date.today().strftime("%Y-%m-%d"))
+    account_id = request.args.get("account_id")
+
+    if fmt == "json":
+        if export_type == "meetings":
+            data = stats_manager.export_meetings_json(from_date, to_date, account_id)
+        elif export_type == "participants":
+            data = stats_manager.get_participant_summary(from_date, to_date)
+        else:
+            data = stats_manager.get_daily_stats(from_date, to_date)
+        return jsonify(data)
+
+    # CSV export
+    if export_type == "meetings":
+        csv_data = stats_manager.export_meetings_csv(from_date, to_date, account_id)
+        filename = f"zoom_meetings_{from_date}_to_{to_date}.csv"
+    elif export_type == "rollup":
+        csv_data = stats_manager.export_monthly_rollup_csv(from_date, to_date)
+        filename = f"zoom_monthly_rollup_{from_date}_to_{to_date}.csv"
+    elif export_type == "participants":
+        csv_data = stats_manager.export_participants_csv(from_date, to_date)
+        filename = f"zoom_participants_{from_date}_to_{to_date}.csv"
+    else:
+        return jsonify({"error": "Invalid export type"}), 400
+
+    return app.response_class(
+        csv_data,
+        mimetype="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 # ===================== ENTRY POINT =====================
