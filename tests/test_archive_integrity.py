@@ -207,6 +207,14 @@ class IntegrityTests(unittest.TestCase):
         self.check_damaged_track(440, 880, 0.5, 2)
 
     def check_damaged_track(self, first_tone, second_tone, duration, packet_index):
+        multi = self.damaged_track(first_tone, second_tone, duration, packet_index)
+        with self.assertRaises(FileValidationError):
+            capture(self.store, self.root, "damaged", multi.stat().st_size, lambda stage: shutil.copyfile(multi, stage))
+        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
+        retained, = self.store.list_recovery(self.root)
+        self.assertEqual(checksum(self.root / retained["path"]), checksum(multi))
+
+    def damaged_track(self, first_tone, second_tone, duration, packet_index):
         multi = self.work / "two-tracks.m4a"
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={first_tone}:duration={duration}",
                         "-f", "lavfi", "-i", f"sine=frequency={second_tone}:duration={duration}", "-map", "0:a", "-map", "1:a",
@@ -218,11 +226,50 @@ class IntegrityTests(unittest.TestCase):
         with multi.open("rb+") as stream:
             stream.seek(int(packet["pos"]))
             stream.write(b"\xff" * int(packet["size"]))
-        with self.assertRaises(FileValidationError):
-            capture(self.store, self.root, "damaged", multi.stat().st_size, lambda stage: shutil.copyfile(multi, stage))
-        self.assertEqual(self.store.summary(self.root)["total_files"], 0)
-        retained, = self.store.list_recovery(self.root)
-        self.assertEqual(checksum(self.root / retained["path"]), checksum(multi))
+        return multi
+
+    def test_schema_three_upgrade_rechecks_verified_validated_and_published_bytes(self):
+        damaged = self.damaged_track(440, 880, 0.5, 2).read_bytes()
+        locations = {}
+        # Seed real positions on disk and matching SHA-256 receipts produced by
+        # an earlier validator that accepted the damaged secondary track.
+        for state in ("verified", "validated", "published"):
+            for name, data in (("intact", self.data), ("damaged", damaged)):
+                fid = name + "-" + state
+                def write(stage):
+                    stage.write_bytes(data)
+                    locations[fid] = stage
+                def stop(phase):
+                    if state != "verified" and phase == state:
+                        raise InterruptedError("Fixture shutdown")
+                with patch.object(FileManager, "validate_m4a", return_value=True), patch.object(self.store, "_boundary", stop):
+                    if state == "verified":
+                        _, locations[fid] = capture(self.store, self.root, fid, len(data), write)
+                    else:
+                        with self.assertRaises(InterruptedError):
+                            capture(self.store, self.root, fid, len(data), write)
+                        if state == "published":
+                            key = self.store._identity_key(("account", "host", "meeting", fid))
+                            locations[fid] = self.root / self.store._row(self.root, key)["destination"]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM archive_schema WHERE version=4")
+        closed = ArchiveStore(self.db)
+        self.assertEqual(closed.summary(self.root)["total_files"], 0)
+        self.assertEqual(closed.scan(self.root), 4)
+        self.assertEqual(closed.summary(self.root)["total_files"], 1)
+        self.assertEqual(closed.recover_archive(self.root)["total_files"], 3)
+        self.assertEqual({r["file_id"] for r in closed.list_objects(self.root) if r["status"] == "verified"},
+                         {"intact-verified", "intact-validated", "intact-published"})
+        for state in ("verified", "validated", "published"):
+            self.assertEqual(locations["damaged-" + state].read_bytes(), damaged)
+        self.assertIn(str(locations["damaged-validated"].relative_to(self.root)),
+                      [row["path"] for row in closed.list_recovery(self.root)])
+        reopened = ArchiveStore(self.db)
+        with patch.object(FileManager, "validate_m4a", side_effect=AssertionError("Unexpected repeat decode")):
+            self.assertEqual(reopened.summary(self.root)["total_files"], 3)
+            for state in ("verified", "validated", "published"):
+                outcome, path = capture(reopened, self.root, "intact-" + state, len(self.data), self.offline)
+                self.assertEqual((outcome, path.read_bytes()), ("verified", self.data))
 
     def test_error_output_larger_than_a_pipe_rejects_an_otherwise_successful_decode(self):
         native_run = subprocess.run
@@ -235,6 +282,21 @@ class IntegrityTests(unittest.TestCase):
         with patch("file_manager.subprocess.run", side_effect=report_error), self.assertRaises(FileValidationError) as error:
             FileManager(self.root).validate_m4a(self.audio)
         self.assertNotIn("private-diagnostic", str(error.exception))
+
+    def test_schema_three_upgrade_direct_capture_finishes_interrupted_verified_commit(self):
+        def interrupt(phase):
+            if phase == "verified":
+                raise InterruptedError("Fixture stop before private-stage cleanup")
+        with patch.object(self.store, "_boundary", interrupt), self.assertRaises(InterruptedError):
+            capture(self.store, self.root, "interrupted", len(self.data), lambda p: p.write_bytes(self.data))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM archive_schema WHERE version=4")
+        upgraded = ArchiveStore(self.db)
+        self.assertEqual(upgraded.summary(self.root)["total_files"], 0)
+        outcome, path = capture(upgraded, self.root, "interrupted", len(self.data), self.offline)
+        self.assertEqual((outcome, path.read_bytes()), ("verified", self.data))
+        self.assertFalse(list(self.root.rglob("*.part")))
+        self.offline.assert_not_called()
 
     def test_dedicated_physical_root_binding_and_paired_copy(self):
         self.assertEqual(self.store.summary(self.root)["total_files"], 0)

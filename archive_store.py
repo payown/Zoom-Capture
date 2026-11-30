@@ -73,6 +73,16 @@ class ArchiveStore:
                 conn.execute("ALTER TABLE archive_objects ADD COLUMN published_inode TEXT")
                 conn.execute("""CREATE UNIQUE INDEX archive_physical_identity
                     ON archive_objects(root,published_device,published_inode) WHERE status='verified'""")
+            if conn.execute("INSERT OR IGNORE INTO archive_schema VALUES(4)").rowcount:
+                # A matching hash can describe audio accepted by an older decoder
+                # despite reported errors. Withdraw those receipts before serving counts.
+                conn.execute("""UPDATE archive_objects SET status=CASE
+                    WHEN coalesce(expected_size,0)<=0 THEN 'unverified'
+                    WHEN status='validated' THEN 'recheck_stage' ELSE 'recheck' END,
+                    retry_at=0, error=CASE WHEN coalesce(expected_size,0)<=0
+                    THEN 'Confirm the provider file size before verifying this earlier copy.'
+                    ELSE 'Recheck this earlier copy for decoder errors.' END
+                    WHERE status IN ('verified','validated')""")
 
     @contextmanager
     def _db(self):
@@ -359,9 +369,11 @@ class ArchiveStore:
 
     def _recover(self, root, row):
         key = row["object_key"]
-        if row["status"] == "verified":
+        if row["status"] in ("verified", "recheck"):
             dest = checked_path(root, row["destination"])
             if self._matches(dest, row, row["expected_size"]):
+                if row["status"] == "recheck":
+                    return self._adopt(root, row, dest, row)
                 try:
                     self._complete(root, row, dest)
                 except FileValidationError:
@@ -369,6 +381,8 @@ class ArchiveStore:
                 else:
                     return dest
             self._update(root, key, status="retry", error="Published audio is missing or damaged", retry_at=0)
+            if row["stage"] and self._stage(root, row).is_file():
+                return self._validate_private(root, row)
         elif row["status"] == "validated":
             return self._publish(root, row)
         elif row["stage"]:
