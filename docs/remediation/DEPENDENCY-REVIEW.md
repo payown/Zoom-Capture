@@ -51,3 +51,20 @@ The synthetic decoder tests used the preinstalled FFmpeg 7.1.1 Windows binary. T
 
 
 The test-only npm lock contains Playwright 1.62.1, playwright-core 1.62.1, axe-core 4.10.3 and the optional macOS filesystem watcher. The clean Windows test installation used npm install --ignore-scripts. npm audit checked the locked graph against the public npm advisory registry on November 30, 2026 and reported zero known vulnerabilities. No Node package loads in the deployed dashboard. The browser test invokes a separately installed Chromium executable. [Browser package lock](../../package-lock.json)
+
+## Python test-only dependencies
+
+Beautiful Soup 4.14.3 and Soup Sieve 4.1.3 support the synthetic dashboard tests. Both final releases returned zero active advisories on November 30, 2026. Run `python tools/check_dependencies.py --include-dev` to reproduce the 33-pin check. The initial test pin of Soup Sieve 2.8.1 matched eight distinct advisories. Four additional PYSEC records repeated the same underlying CVEs. The tests supply their own selectors and parse locally generated pages. Production uses neither package. [Published 2.8.1 metadata](https://pypi.org/pypi/soupsieve/2.8.1/json) · [Soup Sieve release history](https://facelessuser.github.io/soupsieve/about/changelog/)
+
+| Original advisory | Affected parser or matcher behavior | Published fix |
+|---|---|---|
+| GHSA-836r-79rf-4m37 | Attribute selector processing can consume excessive CPU. | 2.8.4 |
+| GHSA-2wc2-fm75-p42x | Large selector lists can consume excessive memory. | 2.8.4 |
+| GHSA-j934-xhv5-fg8f | Trimming selector text can consume excessive CPU. | 2.9.0 |
+| GHSA-gjv8-xp57-g29c | Identifier matching can consume excessive CPU. | 2.9.0 |
+| GHSA-4j63-6c4x-wfg4 | Matching sibling relationships can become expensive. | 2.10.0 |
+| GHSA-mmhr-3c5m-f64f | Matching descendants can become expensive in nested documents. | 4.0.0 |
+| GHSA-7g44-g9rc-x53w | Deeply nested selectors can exhaust parser recursion. | 3.0.2 |
+| GHSA-6655-6qjp-jx7x | Processing escaped identifiers can consume excessive CPU. | 3.0.2 |
+
+The final release requires Python 3.11.5 or newer, within the project's supported range. The 95 Python tests and 13 browser views passed after the test-only upgrade.

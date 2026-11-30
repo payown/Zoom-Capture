@@ -1,4 +1,5 @@
 """Read-only release advisory check for exact public Python package pins."""
+import argparse
 import concurrent.futures
 import json
 import re
@@ -21,7 +22,14 @@ def check(pin):
 
 
 if __name__ == "__main__":
-    pins = [p for p in PINS.read_text().splitlines() if p and not p.startswith("#")]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--include-dev", action="store_true",
+                        help="Also check the exact Python test-only pins")
+    files = [PINS]
+    if parser.parse_args().include_dev:
+        files.append(PINS.with_name("requirements-dev.txt"))
+    pins = [line.strip() for path in files for line in path.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith(("#", "-r "))]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as threads:
         results = dict(threads.map(check, pins))
     for pin, matches in sorted(results.items()):
