@@ -41,6 +41,21 @@ class StateRecoveryTests(unittest.TestCase):
             create_app(self.config, self.db, testing=True)
         self.assertFalse(self.db.exists())
 
+    def test_initial_clock_and_explicit_paused_restart(self):
+        app = create_app(self.config, self.db, testing=True)
+        scheduler = app.extensions["scheduler_service"]
+        self.assertEqual(scheduler.ledger.clock()["enabled"], 0)
+        scheduler.ledger.clock(enabled=1)
+        from unittest.mock import patch
+
+        with patch("service.serve_dashboard") as serve:
+            main(["--state-dir", str(self.root), "serve-paused"])
+            self.assertEqual(
+                serve.call_args.args[0]
+                .extensions["scheduler_service"]
+                .ledger.clock()["enabled"],
+                0,
+            )
 
     def test_interruptions_between_database_binding_and_config_write(self):
         ConfigManager(self.config).ensure_config_exists()

@@ -1,12 +1,15 @@
 "use strict";
 const byId = id => document.getElementById(id);
 const manual = byId("manualRunForm");
+const offlineInspection = Boolean(byId("offlineInspection"));
+const coveragePage = Number(byId("coverage")?.dataset.page || 1);
 const available = Array.from(document.querySelectorAll(".account-checkbox:not(:disabled)"));
 const master = byId("selectAll");
 let tracked = manual ? new URLSearchParams(location.search).get("job_id") : null;
 let detailFingerprint = null, previousAccounts = "";
+let coverageFingerprint = null;
 let busy = true, submitting = false, timer, generation = 0, previousState = null, lastSeen = null;
-const outcomes = {success:"Fully successful", no_recordings:"No eligible recordings", running:"Running",
+const outcomes = {success:"Successful in this job's scope", no_recordings:"No eligible recordings in this job's scope", running:"Running",
     partial:"Partially successful", failed:"Failed", awaiting_retry:"Awaiting retry", unknown:"Coverage unknown",
     no_accounts:"No accounts selected", queued:"Queued"};
 const stateText = value => outcomes[value] || value || "Unknown";
@@ -22,7 +25,7 @@ function choose() {
     master.checked = available.length > 0 && selected === available.length;
     master.indeterminate = selected > 0 && selected < available.length;
     master.disabled = available.length === 0;
-    setUnavailable(byId("startBtn"), busy || submitting || !selected);
+    setUnavailable(byId("startBtn"), offlineInspection || busy || submitting || !selected);
 }
 function node(tag, message) {
     const element = document.createElement(tag); element.textContent = message; return element;
@@ -37,6 +40,27 @@ function counts(item) {
         [item.retry_required,"require retry"],[item.action_required,"require administrator action"]]
         .map(([n,label]) => (n || 0) + " " + label).join(", ");
 }
+function showCoverage(status) {
+    const entries = status.coverage_gaps;
+    const total = status.coverage_gap_count ?? entries?.length;
+    const fingerprint = JSON.stringify([entries, total]);
+    if (fingerprint === coverageFingerprint) return;
+    coverageFingerprint = fingerprint;
+    const summary = !Array.isArray(entries) ? "Coverage information is unavailable." :
+        total === 0 ? "No unresolved gaps have been recorded for the configured coverage." :
+        total + " unresolved coverage " + (total === 1 ? "gap" : "gaps") +
+        (entries.length < total ? ". Page " + coveragePage + " shows " + entries.length + "." : ".");
+    byId("nextCoverage").hidden = !Array.isArray(entries) || coveragePage * 100 >= total;
+    if (byId("coverageStatus").textContent !== summary) byId("coverageStatus").textContent = summary;
+    byId("coverageList").replaceChildren(...(entries || []).map(gap => {
+        const scope = gap.host ? "Host " + gap.host : "Account-wide";
+        const interval = [gap.first_day, gap.last_day].filter(Boolean).join(" through ");
+        const retry = gap.retry_at ? "Next retry " + dateText(gap.retry_at) : "";
+        return node("li",[gap.account_name || gap.account,scope,interval,gap.status?.replaceAll("_"," "),
+            gap.meeting && "Meeting " + gap.meeting, gap.file && "File " + gap.file,
+            gap.reason,retry].filter(Boolean).join(" · "));
+    }));
+}
 function display(status) {
     busy = Boolean(status.is_running); choose();
     const job = status.selected_run || (!tracked ? status.last_attempted_run || status.last_run : null);
@@ -44,7 +68,16 @@ function display(status) {
         byId("schedulerHealth").textContent = status.scheduler_active ? "Active" : "Stopped or unavailable";
         byId("nextRun").textContent = dateText(status.next_run_time);
         byId("clockFault").textContent = status.scheduler_error || "";
-        setUnavailable(byId("startClock"), Boolean(status.scheduler_active));
+        const pending = status.pending_schedule;
+        const waiting = pending ? ["Scheduled work pending", pending.first_day + " through " + pending.through_day,
+            pending.fault, pending.retry_at ? "Next attempt " + dateText(pending.retry_at * 1000) : "Waiting for the worker"].filter(Boolean).join(" · ") : "";
+        if (byId("pendingSchedule").textContent !== waiting) byId("pendingSchedule").textContent = waiting;
+        const maintenance = status.attendance_maintenance;
+        byId("retentionState").textContent = maintenance?.fault ||
+            (maintenance?.last_success ? "Attendance expiration last checked " + dateText(maintenance.last_success) + "." :
+                "Attendance expiration has no recorded maintenance check.");
+        showCoverage(status);
+        setUnavailable(byId("startClock"), offlineInspection || Boolean(status.scheduler_active));
         setUnavailable(byId("stopClock"), !status.scheduler_active && !status.scheduler_error);
     }
     const key = job ? job.job_id + "/" + job.state : "";
@@ -101,7 +134,10 @@ async function poll() {
     clearTimeout(timer);
     const current = ++generation;
     try {
-        const data = await apiFetch("/api/status" + (tracked ? "?job_id=" + encodeURIComponent(tracked) : ""), {signal:AbortSignal.timeout(10000)});
+        const query = new URLSearchParams();
+        if (tracked) query.set("job_id",tracked);
+        if (coveragePage > 1) query.set("coverage_page",String(coveragePage));
+        const data = await apiFetch("/api/status" + (query.size ? "?" + query : ""), {signal:AbortSignal.timeout(10000)});
         if (current !== generation) return;
         if (stale) byId("jobAnnouncement").textContent = "Status connection restored.";
         stale = false;
@@ -127,7 +163,7 @@ if (manual) {
         byId("dateField").hidden = !single; byId("targetDate").disabled = !single; choose();
     });
     manual.addEventListener("submit", async event => {
-        event.preventDefault(); if (busy || submitting) return;
+        event.preventDefault(); if (offlineInspection || busy || submitting) return;
         const ids = available.filter(el => el.checked).map(el => el.value);
         if (!ids.length) return;
         const mode = manual.elements.mode.value;

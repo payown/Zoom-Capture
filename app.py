@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -61,7 +62,7 @@ class TransportSessionInterface(SecureCookieSessionInterface):
         return request.is_secure or super().get_cookie_secure(app)
 
 
-def create_app(config_path=None, db_path=None, secret_key=None, testing=False):
+def create_app(config_path=None, db_path=None, secret_key=None, testing=False, offline=False):
     config_path = Path(config_path or CONFIG_PATH).resolve()
     db_path = Path(db_path or DEFAULT_DB_PATH).resolve()
     config = ConfigManager(config_path, db_path)
@@ -73,6 +74,7 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False):
         SECRET_KEY=secret_key or signing_key(config_path.parent),
         STATE_DIR=config_path.parent,
         DB_PATH=db_path,
+        OFFLINE_INSPECTION=offline,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
@@ -82,15 +84,15 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False):
     )
     app.session_interface = TransportSessionInterface()
     stats = StatsManager(
-        db_path, archive_root=lambda: config.get_settings()["base_archive_path"]
+        db_path, archive_root=lambda: config.get_settings()["base_archive_path"], attendance_config=config
     )
     stats.init_db()
     stats.migrate_from_config(config)
-    stats.purge_participants(config.get_settings()["participant_retention_days"])
+    stats.apply_attendance_retention(config)
     app.extensions.update(
         config_manager=config,
         stats_manager=stats,
-        scheduler_service=SchedulerService(config, stats_manager=stats),
+        scheduler_service=SchedulerService(config, stats_manager=stats, offline=offline),
     )
     app.register_blueprint(web)
     limiter.init_app(app)
@@ -198,6 +200,10 @@ def protect_request():
             ), 403
         if request.is_json and not isinstance(request.get_json(silent=True), dict):
             return jsonify(error="Expected a JSON object."), 400
+        if current_app.config["OFFLINE_INSPECTION"] and request.endpoint in {
+            "web.api_test_account", "web.api_manual_run", "web.api_start_scheduler"
+        }:
+            return jsonify(error="Offline inspection is active. Restart with serve to enable provider operations."), 409
 
 
 @web.get("/api/csrf")
@@ -388,6 +394,7 @@ def dashboard():
         archive_stats=archive_stats,
         enabled_count=sum(bool(a.get("enabled")) for a in accounts),
         total_count=len(accounts),
+        coverage_page=coverage_page_number(),
     )
 
 
@@ -652,6 +659,11 @@ def api_update_settings():
         )
     except (ValueError, TypeError) as error:
         return jsonify(error=str(error)), 400
+    if updated["participant_retention_days"] < old["participant_retention_days"]:
+        try:
+            stats_manager.apply_attendance_retention(config_manager)
+        except (OSError, sqlite3.Error):
+            return jsonify(error="Settings saved. Attendance expiration failed. Check state storage. The service retries automatically."), 503
     if any(
         key in data and old.get(key) != updated.get(key)
         for key in ("run_time", "timezone")
@@ -663,8 +675,6 @@ def api_update_settings():
                 error="Settings saved. The scheduler could not apply the new time. "
                 "Check scheduler status and restart scheduling."
             ), 503
-    if updated["participant_retention_days"] < old["participant_retention_days"]:
-        stats_manager.purge_participants(updated["participant_retention_days"])
     return jsonify(settings_view(updated))
 
 
@@ -851,7 +861,13 @@ def api_manual_run():
 @web.route("/api/status", methods=["GET"])
 def api_get_status():
     """Return current scheduler and job status."""
-    return jsonify(scheduler_service.get_status(job_id=request.args.get("job_id")))
+    page = coverage_page_number()
+    options = {"coverage_offset": (page - 1) * 100} if page > 1 else {}
+    return jsonify(scheduler_service.get_status(job_id=request.args.get("job_id"), **options))
+
+
+def coverage_page_number():
+    return max(1, min(10000000, request.args.get("coverage_page", default=1, type=int)))
 
 
 @web.route("/api/scheduler/start", methods=["POST"])
@@ -978,7 +994,9 @@ def api_stats_export():
             )
         else:
             data = stats_manager.get_monthly_rollup(from_date, to_date, account_id)
-        return jsonify(data)
+        response = jsonify(data)
+        response.headers.set("Content-Disposition", "attachment", filename=f"zoom_{export_type}_{from_date}_to_{to_date}.json")
+        return response
 
     # CSV export
     if export_type == "meetings":

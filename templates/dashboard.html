@@ -8,12 +8,22 @@
 <div><dt>Next scheduled run</dt><dd id="nextRun">{{ status.next_run_time or "None scheduled" }}</dd></div>
 <div><dt>Enabled accounts</dt><dd>{{ enabled_count }} of {{ total_count }}</dd></div></dl>
 <p id="clockFault">{{ status.scheduler_error or "" }}</p>
-<div class="actions"><button id="startClock" type="button">Start scheduling</button><button id="stopClock" type="button" class="secondary">Stop scheduling</button><a href="/manual-run">Run manually</a></div></section>
+<p id="pendingSchedule" role="status" aria-atomic="true"></p>
+<p id="retentionState"></p>
+<div class="actions"><button id="startClock" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Start scheduling</button><button id="stopClock" type="button" class="secondary">Stop scheduling</button><a href="/manual-run">Run manually</a></div></section>
 {% include "_job_status.html" %}
+<section class="panel" id="coverage" data-page="{{ coverage_page }}" aria-labelledby="coverageHeading"><h2 id="coverageHeading">Unresolved recording coverage</h2>
+<p id="coverageStatus" role="status" aria-atomic="true">Checking unresolved coverage…</p>
+<ul id="coverageList"></ul><div class="actions">
+{% if coverage_page > 1 %}<a href="?coverage_page={{ coverage_page - 1 }}#coverage">Previous coverage gaps</a>{% endif %}
+<a id="nextCoverage" hidden href="?coverage_page={{ coverage_page + 1 }}#coverage">Next coverage gaps</a>
+</div></section>
 <section class="panel"><h2>Archive inventory</h2>{% if archive_stats %}
 {% if archive_stats.last_scan %}{% set scanned = archive_stats.last_scan|utc_epoch %}<p>Last inventory scan <time datetime="{{ scanned.isoformat() }}">{{ scanned.strftime('%Y-%m-%d %H:%M:%S UTC') }}</time>.</p>
 {% else %}<p>No inventory scan completed for this directory.</p>{% endif %}
-<dl class="metrics"><div><dt>Verified files at last check</dt><dd>{{ archive_stats.total_files }}</dd></div><div><dt>Verified audio size</dt><dd>{{ archive_stats.total_size_human }}</dd></div><div><dt>Unidentified files indexed</dt><dd>{{ archive_stats.legacy_count }}</dd></div></dl>
+<dl class="metrics"><div><dt>Physical audio files at last scan</dt><dd>{{ archive_stats.physical_count if archive_stats.physical_count is defined and archive_stats.physical_count is not none else "Not yet counted" }}</dd></div>
+<div><dt>Verified files at last content check</dt><dd>{{ archive_stats.total_files }}</dd></div><div><dt>Verified audio size</dt><dd>{{ archive_stats.total_size_human }}</dd></div><div><dt>Unidentified files indexed</dt><dd>{{ archive_stats.legacy_count }}</dd></div>
+<div><dt>Private copies awaiting recovery or verification</dt><dd>{{ archive_stats.candidate_count if archive_stats.candidate_count is defined else "Unknown" }}</dd></div></dl>
 {% else %}<p>Configure the archive directory in Settings.</p>{% endif %}
 <p><a href="/archive">Browse archive inventory</a></p></section>
 <section class="panel"><h2>Recording statistics</h2><p id="quickStats">Loading meeting statistics…</p><a href="/stats">View all statistics</a></section>

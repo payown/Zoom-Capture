@@ -20,6 +20,7 @@
 <a href="{{ path }}"{% if request.path==path %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
 </nav>{% endif %}</header>
 <main id="main" tabindex="-1">
+{% if config.OFFLINE_INSPECTION %}<p id="offlineInspection"><strong>Offline inspection.</strong> Scheduled jobs, manual jobs and Zoom connection tests are disabled. Restart with <code>serve</code> to enable provider operations.</p>{% endif %}
 <div id="formError" role="alert" aria-atomic="true"></div><div id="formStatus" role="status" aria-atomic="true"></div>
 <p id="sessionLogin" hidden><a href="/login" target="_blank" rel="noopener">Sign in in another tab</a>, then retry here.</p>
 {% block content %}{% endblock %}

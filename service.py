@@ -50,6 +50,7 @@ def main(argv=None):
         "command",
         choices=[
             "serve",
+            "serve-paused",
             "setup-code",
             "check-config",
             "scan-archive",
@@ -198,7 +199,10 @@ def main(argv=None):
             app = create_app(
                 config_path=config_path,
                 db_path=directory / "zoom_capture.db",
+                offline=args.command == "serve-paused",
             )
+            if args.command == "serve-paused":
+                app.extensions["scheduler_service"].stop()
             serve_dashboard(app)
         finally:
             os.umask(old_mask)

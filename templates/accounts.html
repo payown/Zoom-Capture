@@ -15,7 +15,7 @@
 <td data-field="hosts">{% if account.host_mode == "all_active" %}All active hosts{% elif account.host_mode == "selected" %}{{ account.host_ids|join(", ") }}{% else %}Choose recording hosts{% endif %}</td>
 <td data-field="last">{{ account.last_successful_run or "No successful run recorded" }}</td>
 <td><button type="button" data-action="edit" aria-label="Edit {{ account.custom_name }}">Edit</button>
-<button type="button" data-action="test" aria-label="Test connection for {{ account.custom_name }}">Test connection</button>
+<button type="button" data-action="test" aria-label="Test connection for {{ account.custom_name }}" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Test connection</button>
 <button type="button" data-action="delete" aria-label="Delete {{ account.custom_name }}">Delete</button></td>
 <td data-field="test">No test this session</td>
 </tr>
@@ -26,6 +26,7 @@
 <h2 id="accountDialogTitle">Add Account</h2>
 <form id="accountForm" novalidate>
 <p id="accountFormError" role="alert"></p>
+<p data-session-recovery hidden><a href="/login" target="_blank" rel="noopener">Sign in in a new tab</a>. Return here to finish editing and choose Save.</p>
 <p><label for="accountName">Custom Name (required)</label>
 <input id="accountName" name="custom_name" required maxlength="240" aria-describedby="accountNameError">
 <span id="accountNameError"></span></p>
@@ -53,7 +54,9 @@ All active hosts also requires <code>user:read:list_users:admin</code>. Reactiva
 </form></dialog>
 <dialog id="deleteDialog" aria-labelledby="deleteTitle"><h2 id="deleteTitle">Confirm Delete</h2>
 <p>Remove <strong id="deleteName"></strong> from future archival runs? Its existing recordings stay in the archive.</p>
-<p id="deleteError" role="alert"></p><button type="button" data-dismiss autofocus>Cancel</button>
+<p id="deleteError" role="alert"></p>
+<p data-session-recovery hidden><a href="/login" target="_blank" rel="noopener">Sign in in a new tab</a>. Return here and choose Cancel or Delete.</p>
+<button type="button" data-dismiss autofocus>Cancel</button>
 <button type="button" id="deleteConfirm">Delete</button></dialog>
 {% endblock %}
 {% block scripts %}<script defer src="{{ url_for('static', filename='js/accounts.js') }}"></script>{% endblock %}

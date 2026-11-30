@@ -15,6 +15,7 @@ for (const dialog of [accountDialog, deleteDialog]) {
     dialog.querySelector('[data-dismiss]').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
         dialogGeneration++;
+        dialog.querySelector('[data-session-recovery]').hidden = true;
         (opener.isConnected ? opener : addButton).focus();
         if (dialog === accountDialog) accountForm.elements.client_secret.value = '';
     });
@@ -35,6 +36,26 @@ accountForm.addEventListener('input', event => {
         fieldError(event.target, '');
     }
 });
+function recoverSession(dialog, error, alertElement) {
+    if (error.status !== 401) return false;
+    const recovery = dialog.querySelector('[data-session-recovery]');
+    let explanation = 'Session expired. Sign in in a new tab, then return here.';
+    if (dialog === accountDialog) {
+        explanation += ' Your other entries are still in this form.';
+        const secret = accountForm.elements.client_secret;
+        if (secret.value || secret.required) {
+            secret.value = '';
+            secret.required = true;
+            document.getElementById('secretRequirement').textContent = '(required)';
+            document.getElementById('secretHint').textContent = 'Reenter the client secret after signing in.';
+            explanation += ' Reenter the client secret before saving.';
+        }
+    }
+    recovery.hidden = false;
+    alertElement.textContent = explanation;
+    recovery.querySelector('a').focus();
+    return true;
+}
 function openAccount(button, data) {
     dialogGeneration++;
     opener = button;
@@ -190,6 +211,7 @@ accountForm.addEventListener('submit', async event => {
             showToast(error.message, 'danger');
             return;
         }
+        if (recoverSession(accountDialog, error, summary)) return;
         summary.textContent = error.message;
         if (error.status === 409 && error.message.includes('Account name')) {
             fieldError(accountForm.elements.custom_name, error.message);
@@ -219,8 +241,10 @@ document.getElementById('deleteConfirm').addEventListener('click', async event =
         }
         showToast('Account removed from future runs.');
     } catch (error) {
-        if (generation === dialogGeneration) document.getElementById('deleteError').textContent = error.message;
-        else showToast(error.message, 'danger');
+        if (generation === dialogGeneration) {
+            const alertElement = document.getElementById('deleteError');
+            if (!recoverSession(deleteDialog, error, alertElement)) alertElement.textContent = error.message;
+        } else showToast(error.message, 'danger');
     } finally {
         button.removeAttribute('aria-disabled');
     }

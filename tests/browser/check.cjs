@@ -244,6 +244,7 @@ async function main() {
     await page.reload();
     await hasText(page,"#jobSummary","partially successful");
     await scan(page,"Manual Run / terminal partial result");
+    await require("./round2.cjs")(page,context,origin,password,first,scan);
     assert.deepEqual(externalRequests, [], "Unexpected external browser requests");
     assert.deepEqual(pageErrors, [], "Application JavaScript errors");
     assert.deepEqual(findings, [], "WCAG rule or narrow viewport regressions");

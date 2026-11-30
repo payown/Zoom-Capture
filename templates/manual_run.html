@@ -10,5 +10,5 @@
 </fieldset><fieldset><legend>Accounts to process</legend>
 <label class="choice"><input type="checkbox" id="selectAll"> All enabled accounts</label>
 {% for account in accounts %}<label class="choice"><input type="checkbox" class="account-checkbox" value="{{ account.id }}" {% if account.enabled %}checked{% else %}disabled{% endif %}> {{ account.custom_name }}{% if not account.enabled %} (disabled){% endif %}</label>{% else %}<p><a href="/accounts">Add an account</a> before starting a run.</p>{% endfor %}
-</fieldset><button type="submit" id="startBtn" disabled>Start download</button></form>
-{% include "_job_status.html" %}{% endblock %}
+</fieldset><button type="submit" id="startBtn" disabled {% if config.OFFLINE_INSPECTION %}aria-describedby="offlineInspection"{% endif %}>Start download</button></form>
+{% include "_job_status.html" %}<p><a href="/#coverage">Review unresolved recording coverage across jobs</a></p>{% endblock %}

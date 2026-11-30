@@ -12,7 +12,11 @@ async function apiFetch(url, options = {}) {
         if (response.status === 204) return null;
         const body = response.headers.get("content-type")?.includes("application/json")
             ? await response.json() : null;
-        if (response.ok && body !== null) return body;
+        if (response.ok && body !== null) {
+            const login = document.getElementById("sessionLogin");
+            if (login && url !== "/api/csrf") login.hidden = true;
+            return body;
+        }
         if (mutates && attempt === 0 && response.status === 403 && body?.code === "csrf") {
             // Only replay after the server expressly rejected the request before mutation.
             const fresh = await apiFetch("/api/csrf");

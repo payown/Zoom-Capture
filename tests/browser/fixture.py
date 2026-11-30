@@ -6,7 +6,7 @@ import secrets
 import sys
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,9 +42,10 @@ def main():
         cfg.toggle_account(accounts[-1]["id"])
         stamp = datetime.now(timezone.utc)
         current = logs / f"zoom_archival_{stamp:%Y%m%d}.log"
-        current.write_text("INFO fixture started\nERROR fixture needs attention\n", encoding="utf-8")
+        current.write_text("INFO synthetic history\n" * 3500 + "INFO fixture started\nERROR fixture needs attention\n", encoding="utf-8")
         current.with_name(current.name + ".1").write_text("WARNING prior synthetic entry\n", encoding="utf-8")
         (archive / "unidentified-fixture.m4a").write_bytes(b"Unidentified synthetic fixture")
+        (archive / (".zc-" + "a" * 20 + "-" + "b" * 32 + ".part")).write_bytes(b"Synthetic private candidate")
         ArchiveStore(db).scan(archive)
         stats = app.extensions["stats_manager"]
         stats.record_meeting_data({"uuid":"fixture-meeting", "topic":"Synthetic meeting",
@@ -52,6 +53,14 @@ def main():
                                    "recording_files":[{"id":"fixture-file","file_type":"M4A","file_size":24}]},
                                   accounts[0]["id"])
         worker = app.extensions["scheduler_service"]
+        account = accounts[0]["id"]
+        worker.discovery.account_name(account, "First fixture")
+        for days_ago in range(1,101):
+            day = stamp.date() - timedelta(days=days_ago)
+            worker.discovery.gap(account,"fixture-host",day,day,"retry","Synthetic listing incomplete.",0)
+        identity = (account,"departed-fixture","old-occurrence","waiting-audio")
+        worker.discovery.discovered(identity,stamp.date(),stamp.date(),"fixture-run")
+        worker.discovery.roster(account,{"fixture-host"})
         worker.run_now = lambda **unused: "browser-fixture-job"
         worker.start = worker.stop = lambda: None
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
