@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,22 @@ SETTINGS = (DEFAULT_CONFIG.keys() - {"accounts", "downloaded_recordings"}) | {
 
 class ConfigError(ValueError):
     """An operator-correctable configuration error without private field values."""
+
+
+class AccountNameConflict(ConfigError):
+    """Another configured account already owns the requested display name."""
+
+
+def _check_name(accounts, name, current=None):
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigError("Enter an account name.")
+    def normalized(value):
+        return unicodedata.normalize("NFC", value.strip()).casefold()
+    requested = normalized(name)
+    if current and requested == normalized(current["custom_name"]):
+        return  # Existing duplicate names can be repaired one account at a time.
+    if any(normalized(a["custom_name"]) == requested for a in accounts):
+        raise AccountNameConflict("Account name already exists. Choose a unique name.")
 
 
 def _validate(config):
@@ -214,9 +231,10 @@ class ConfigManager:
     def add_account(self, name, account_id, client_id, client_secret, **coverage):
         with self._lock:
             config = self._read()
+            _check_name(config["accounts"], name)
             acct = {
                 "id": str(uuid.uuid4()),
-                "custom_name": name,
+                "custom_name": name.strip(),
                 "account_id": account_id,
                 "client_id": client_id,
                 "client_secret": client_secret,
@@ -244,7 +262,11 @@ class ConfigManager:
                         "host_mode",
                         "host_ids",
                     }
-                    acct.update({k: updates[k] for k in updates.keys() & allowed})
+                    changes = {k: updates[k] for k in updates.keys() & allowed}
+                    if "custom_name" in changes:
+                        _check_name(config["accounts"], changes["custom_name"], acct)
+                        changes["custom_name"] = changes["custom_name"].strip()
+                    acct.update(changes)
                     self.save(config)
                     return self._decrypt_account(acct)
         return None

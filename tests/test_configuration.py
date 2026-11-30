@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from config_manager import ConfigManager
+import runtime_secrets
 
 
 def change_config(path, kind):
@@ -39,9 +40,46 @@ class ConfigurationTests(unittest.TestCase):
             proc.join(15)
             self.assertEqual(proc.exitcode, 0)
         with ThreadPoolExecutor(4) as pool:
-            list(pool.map(lambda _: change_config(self.path, "account"), range(8)))
+            list(pool.map(lambda n: ConfigManager(self.path).add_account(
+                "Team " + str(n), "tenant", "app", "fixture"), range(8)))
         self.assertEqual(len(self.manager.get_accounts()), 9)
         self.assertEqual(self.manager.get_settings()["run_time"], "14:45")
+
+    def test_duplicate_account_names_are_atomic_for_add_and_edit(self):
+        from config_manager import AccountNameConflict
+        def try_add(name):
+            try:
+                return ConfigManager(self.path).add_account(name, "tenant", "app", "fixture")
+            except AccountNameConflict:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            winners = [a for a in pool.map(try_add, ["Téam", " TE\u0301AM "]) if a]
+        self.assertEqual(len(winners), 1)
+        b = self.manager.add_account("another", "tenant2", "app2", "fixture")
+        with self.assertRaises(AccountNameConflict):
+            self.manager.update_account(b["id"], {"custom_name": "téam"})
+        self.assertEqual(self.manager.get_account(b["id"])["custom_name"], "another")
+
+    def test_failed_secret_generation_never_installs_empty_key(self):
+        with patch.dict(os.environ, {}, clear=True), patch(
+                "runtime_secrets.secrets.token_hex", side_effect=RuntimeError("entropy failure")):
+            with self.assertRaises(RuntimeError):
+                runtime_secrets.signing_key(self.path.parent)
+        location = self.path.parent / ".zoom-capture-secrets" / "session.key"
+        self.assertFalse(location.exists())
+        with patch.dict(os.environ, {}, clear=True):
+            value = runtime_secrets.signing_key(self.path.parent)
+            self.assertEqual(location.read_text(), value)
+
+    def test_secret_directory_is_synced_before_migrating_plaintext(self):
+        old = dict(id="id", custom_name="A",account_id="id",client_id="id",client_secret="fixture")
+        data = json.dumps({"accounts":[old]})
+        self.path.write_text(data)
+        with patch.dict(os.environ, {}, clear=True), patch(
+                "runtime_secrets.sync_directory", side_effect=OSError("metadata commit failed")):
+            with self.assertRaises(OSError):
+                self.manager.ensure_config_exists()
+        self.assertEqual(self.path.read_text(), data)
 
     def test_corrupt_file_preserved_and_invalid_settings_rejected(self):
         self.path.write_text("{")

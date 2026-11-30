@@ -3,10 +3,12 @@
 import os
 import secrets
 import stat
+import tempfile
 from pathlib import Path
 
 from cryptography.fernet import Fernet
 from filelock import FileLock
+from file_manager import sync_directory
 
 
 def _private_secret(state_dir, name, generate):
@@ -23,10 +25,23 @@ def _private_secret(state_dir, name, generate):
     path = folder / name
     with FileLock(str(folder / "initialize.lock"), timeout=10):
         try:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            fd = os.open(path, flags, 0o600)
-        except FileExistsError:
             info = path.lstat()
+        except FileNotFoundError:
+            value = generate()
+            fd, pending = tempfile.mkstemp(prefix="." + name + "-", suffix=".tmp", dir=folder)
+            stage = Path(pending)
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as stream:
+                    stream.write(value)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if os.name == "nt":
+                    os.rename(stage, path)
+                else:
+                    os.link(stage, path)
+            finally:
+                stage.unlink(missing_ok=True)
+        else:
             if not stat.S_ISREG(info.st_mode) or (
                 os.name == "posix"
                 and (info.st_mode & 0o077 or info.st_uid != os.geteuid())
@@ -35,23 +50,21 @@ def _private_secret(state_dir, name, generate):
                     "Secret files must be regular files readable only by their owner."
                 )
             value = path.read_text(encoding="ascii").strip()
-        else:
-            value = generate()
-            with os.fdopen(fd, "w", encoding="ascii") as stream:
-                stream.write(value)
-                stream.flush()
-                os.fsync(stream.fileno())
         if len(value) < 32:
             raise ValueError(
                 "Installation secret is incomplete. Restore it from a protected backup."
             )
+        # Persist both the key's directory entry and a newly created secrets directory
+        # before allowing any configuration transaction to depend on the key.
+        sync_directory(folder)
+        sync_directory(folder.parent)
         return value
 
 
 def signing_key(state_dir):
     value = os.environ.get("FLASK_SECRET_KEY")
     if value is None:
-        return _private_secret(state_dir, "session.key", lambda: secrets.token_hex(32))
+        value = _private_secret(state_dir, "session.key", lambda: secrets.token_hex(32))
     if (
         len(value) < 32
         or len(set(value)) < 8
