@@ -1,0 +1,165 @@
+{
+  "findings": [
+    {
+      "id": "PRES-01",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "A completed private copy is discarded at the SQLite validation boundary",
+      "source": "archive_store.py:172,183,280,291,298",
+      "test": "test_synced_complete_stage_retired_on_restart_without_provider; test_real_sql_abort_after_sync_retires_completed_bytes",
+      "reproduction": "Stop the synthetic child immediately before the validated state commit, after decode, file sync and SHA-256. In a second case reject just that state update with a SQLite trigger.",
+      "evidence": "The restart removed the independently matched stage and the error path removed an equivalent complete stage. The unrelated previously verified recording kept its original digest. When the source was unavailable the pending identity could not complete.",
+      "impact": "Losing the last recoverable local copy requires fresh provider access. Expiry or deletion between attempts can make this permanent. The retry is visible.",
+      "correction": "Retain exclusively owned completed stages through state failures. On restart, establish ownership and fresh independent completeness evidence, repeat full validation and publish only when proven. Preserve ambiguous stages privately for operator recovery.",
+      "acceptance": "Lose the process and the SQLite write at each side of validation, disable the source, restart repeatedly and recover the exact validated bytes with a single public file. Ambiguous or incomplete content must remain unpublished."
+    },
+    {
+      "id": "PRES-02",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "Decodable fragment prefixes become verified audio when provider size is absent",
+      "source": "file_manager.py:104,129,132,143; archive_store.py:283,286,303",
+      "test": "test_decodable_prefix_accepted_without_provider_size",
+      "reproduction": "Generate two seconds of fragmented AAC. Submit the first complete fragment with no expected byte size, then repeat with the known full size.",
+      "evidence": "A 3,194-byte prefix of a 19,774-byte reference passed full decoding and got a verified receipt. FFprobe measured 0.255 seconds versus 2.023 seconds. Supplying the expected size rejected the same prefix.",
+      "impact": "The archive can label materially shortened audio complete. Actual tenant body framing and size availability remain external.",
+      "correction": "Keep decoding to EOF and require independent completeness evidence for an unknown-size fragmented stream. Refresh authoritative source metadata or expose unresolved integrity and retain a private candidate. A length reported by the same shortened response cannot prove the upstream original.",
+      "acceptance": "A short, independently decodable prefix never receives a verified receipt. The independently attested complete object verifies, including when recovered after a restart."
+    },
+    {
+      "id": "PRES-03",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "Archive relocation can strand available media and validated stages",
+      "source": "archive_store.py:185,215,261,309,316,330,360",
+      "test": "test_late_restored_copy_never_adopted; test_verified_copy_pending_publish_in_relocated_root",
+      "reproduction": "Select an empty destination root, reconcile once, then restore the verified copy there and reconcile twice. Separately terminate after validated commit, relocate the tree and reconcile twice.",
+      "evidence": "The restored matching public file stayed unidentified and an offline retry failed. The validated stage remained intact on the new root, with no new-root tracked entry for it and no unidentified-file listing. Independently verified prior items associated when present during the first pass.",
+      "impact": "Recovery may depend unnecessarily on the source, consume space for duplicates or leave the only known complete candidate outside operator inventory.",
+      "correction": "Make root reconciliation repeatable for retry rows and previously recorded pre-publication stages. Rebind moved stages only after root identity, path, ownership and checksum checks and expose unresolved cases.",
+      "acceptance": "Partial copy, interrupted reconciliation and late stage restoration converge across repeated starts with source unavailable. The original and restored digests remain intact."
+    },
+    {
+      "id": "PRES-04",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "A restored pair of hard links can satisfy two verified ownership receipts",
+      "source": "archive_store.py:215,222,309,330; tools/compare_staging_manifest.py:121",
+      "test": "test_restore_hardlinked_equal_content_can_verify_two_receipts",
+      "reproduction": "Archive two synthetic IDs with identical audio into separate original files. Simulate a deduplicating backup restore to a new root using two hard-linked names, then scan and reconcile.",
+      "evidence": "Both objects became verified at different destination strings; samefile confirmed one physical file. The baseline originals had separate identities and equal digests.",
+      "impact": "The two receipts share the same damage and in-place edit fate. The staging comparator flags this state when both identities are in its manifest. No byte corruption was observed.",
+      "correction": "Check physical ownership across qualifying receipts when adopting copied or moved files. Report the conflict or make distinct verified copies through the normal publication path.",
+      "acceptance": "Repeat with hardlinked and physically distinct pairs of equal bytes. Reject or resolve the shared physical object, preserve the originals and pass independent identity/physical-file comparison."
+    },
+    {
+      "id": "PRES-05",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Explicit scan publishes a fresh inventory alongside a missing verified file",
+      "source": "service.py:77; archive_store.py:360,398,401; templates/dashboard.html:13; templates/archive.html:5",
+      "test": "test_scan_after_deletion_and_before_reconciliation",
+      "reproduction": "Archive one tone, scan, move it out of the archive, invoke the scan-archive command for that state directory, then read inventory and receipts.",
+      "evidence": "CLI reported zero indexed files. The verified object still showed verified and the summary still counted one file. Separate host reconciliation corrected the count to zero.",
+      "impact": "An administrator checking a manual restore can trust a fresh scan timestamp while a previously verified object is missing. Disabled or excluded hosts can remain stale.",
+      "correction": "Expose physical scan time/count separately from verified receipt coverage, and invalidate or clearly flag missing tracked files during a successful scan under appropriate ownership coordination.",
+      "acceptance": "Removing a known file changes or qualifies its verified status on rescan. The CLI, inventory and dashboard distinguish physical count, last content check and current unknown/missing state."
+    },
+    {
+      "id": "PRES-06",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Migration silently ignores competing history hints and lacks an invalid-row recovery report",
+      "source": "stats_manager.py:88,96,149,176,184; docs/remediation/MIGRATION-GUIDE.md:8",
+      "test": "test_late_legacy_hint_conflict_unreported; test_incomplete_nullable_legacy_identity_rolls_back",
+      "reproduction": "Import two valid legacy JSON entries naming different paths for the same account and file. In a separate valid old schema seed a NULL text primary key, then initialize twice.",
+      "evidence": "The first path was stored and migration returned one, then zero. Both JSON entries survived, but no warning identified the competing path. The nullable old primary key caused both schema upgrade attempts to abort and preserved the old row. The old application normally filtered missing IDs.",
+      "impact": "Administrators lack an exact accepted/unresolved count. A legal but incomplete legacy SQLite row prevents startup until manually triaged.",
+      "correction": "Preflight old data, preserve and enumerate conflicts and unrepresentable entries in a private migration report, and supply a safe operator decision for each. Require a verified backup before changing original history.",
+      "acceptance": "Disagreeing hints, malformed entries, repeated imports and nullable old rows yield stable per-item dispositions and counts. Interrupted/repeated migration and rollback retain originals."
+    },
+    {
+      "id": "PRES-07",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "The tested SQLite runtime predates the vendor correction for rare WAL corruption",
+      "source": "stats_manager.py:76,87; scheduler.py:168; README.md:7; tools/check_dependencies.py:1",
+      "test": "Runtime version inventory and SQLite vendor advisory, no corruption reproduction",
+      "reproduction": "Read sqlite3.sqlite_version under the candidate interpreter and compare the vendor revision. Inspect WAL initialization and concurrent connections.",
+      "evidence": "CPython 3.13.3 loaded SQLite 3.49.1. SQLite lists this version family as likely affected by the rare WAL-reset bug and names patched releases/backports. This is a native-runtime deployment finding; actual corruption was not observed.",
+      "impact": "An affected runtime can corrupt archival metadata during rare concurrent WAL activity. PyPI and npm scans omit the SQLite library bundled with the interpreter.",
+      "correction": "Require a vendor-fixed SQLite build or documented equivalent backport, capture the SQLite build identity and exercise the candidate worker and backup/restore with that build.",
+      "acceptance": "Service interpreter reports SQLite 3.51.3 or newer or a documented fixed backport. Audit evidence ties the exact binary/build to vendor guidance and regression and restore runs pass."
+    },
+    {
+      "id": "PRES-08",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Media writes exceed a known expected length until the transfer finishes",
+      "source": "zoom_api.py:232,273,290,295; archive_store.py:280,284",
+      "test": "test_transfer_consumes_all_chunks_despite_known_size",
+      "reproduction": "Supply a fabricated successful 192-byte response in three chunks for an object whose known expected size is 32 bytes.",
+      "evidence": "All 192 bytes were written. ArchiveStore correctly rejected the completed transfer and preserved the previous archived audio. No network requests or disk exhaustion were involved.",
+      "impact": "An incorrect upstream object can fill the staging volume despite a known expected size. Read inactivity timeouts do not cap total transfer time while progress continues.",
+      "correction": "For identity encoding compare compatible advertised lengths early and enforce an incremental byte ceiling whenever authoritative size is known. Keep final exact-size validation and complete decode.",
+      "acceptance": "An oversized response is stopped before the excess is written. Unknown-length and valid exact-size transfers still work, prior digests survive and the operator sees an actionable retry."
+    }
+  ],
+  "original_verification": [
+    {
+      "id": "ARC-03",
+      "outcome": "resolved locally",
+      "evidence": "Original filename/size shortcut replaced by four-part identity, locking, exclusive publication and path uniqueness. Equal-byte source segments capture separately. The new restore-only physical-ownership case is PRES-04."
+    },
+    {
+      "id": "ARC-04",
+      "outcome": "resolved locally",
+      "evidence": "Failed downloads never unlink a destination in candidate source. Existing transfer/disk, invalid media, competition and our separate prior-tone checksum tests passed. The last complete unpublished stage remains at risk in PRES-01."
+    },
+    {
+      "id": "ARC-05",
+      "outcome": "unresolved",
+      "evidence": "Known-size mismatch, unplayable samples, video-only files and mid-box truncations fail. PRES-02 publishes a substantially shortened but independently decodable fragment with no upstream size."
+    },
+    {
+      "id": "ARC-06",
+      "outcome": "unresolved",
+      "evidence": "Same-root recovery by hash and immediate matching-root copy work. PRES-03 fails the original moved-file acceptance when the destination is initially incomplete. PRES-04 and PRES-05 qualify the meaning of a verified item."
+    },
+    {
+      "id": "ARC-12",
+      "outcome": "resolved locally",
+      "evidence": "NFC, UTF-8 byte budgets, reserved names, date prefix and suffix are enforced. Full original topic remains in archive_objects.topic and the archive table. Actual target path depth and stricter storage limits still require acceptance."
+    },
+    {
+      "id": "ARC-13",
+      "outcome": "unresolved",
+      "evidence": "Native repeated terminations at the named committed boundaries converge on Windows. Termination just before the validated-state commit or a failed metadata write discards all local candidate bytes (PRES-01). A visible retry only helps while the source remains obtainable."
+    },
+    {
+      "id": "DB-01",
+      "outcome": "unresolved",
+      "evidence": "SQLite schema transaction rolled back cleanly after two hard exits. Valid history merges without deleting original JSON. PRES-06 shows original exact conflict and unresolved-count acceptance still fails."
+    },
+    {
+      "id": "DB-02",
+      "outcome": "resolved locally",
+      "evidence": "Meeting-level duration, eligible-file completion and attendance snapshots correct the original join and counting defects for normal IDs. Duplicate provider IDs across occurrences collapse the reporting table; Zoom documents a recording file's ID as unique, so this was characterized as an out-of-contract data limitation."
+    },
+    {
+      "id": "DB-03",
+      "outcome": "resolved locally",
+      "evidence": "Separate context-managed SQLite connections isolate uncommitted transactions. Existing reader test and independent two-crash migration rollback confirmed isolation. The native SQLite build itself needs remediation per PRES-07."
+    },
+    {
+      "id": "PERF-01",
+      "outcome": "unresolved",
+      "evidence": "Repeated dashboard reads query the DB, eliminating the previous request-time walk. PRES-05 shows a rescan sees a removed file while displayed verified totals stay stale, so the original rescan acceptance is partial."
+    },
+    {
+      "id": "IO-01",
+      "outcome": "resolved locally",
+      "evidence": "Single context-managed file owner in zoom_api.py:290. Existing test spies on os.close and checks exception redaction. Additional independent sentinel and actual OS handle remained usable through before-open, midstream and after-close failures. This historical suspected case is outside the 48 confirmed count."
+    }
+  ]
+}

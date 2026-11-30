@@ -1,0 +1,108 @@
+{
+  "findings": [
+    {
+      "id": "DISC-01",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "Separate participant M4As fall outside discovery",
+      "source": "scheduler.py:398,421,489; zoom_api.py:147; README.md:3",
+      "test": "test_participant_audio_omitted_even_when_detail_has_it",
+      "reproduction": "List one mixed track with recording_count=2. Make the second M4A available in the meeting detail response’s participant_audio_files array. Run a single-date job.",
+      "evidence": "Job succeeded, counted one file and made no detail request. Only the mixed track acquired a provider_files row. The mock models the field contract, and live representation still requires tenant validation.",
+      "impact": "A tenant enabling separate audio can lose its only opportunity to preserve individual tracks when upstream retention expires. The dashboard does not identify their exclusion.",
+      "correction": "Reconcile both audio collections by stable ID, including detail expansion when the listing lacks the full file set. If the product deliberately restricts capture to mixed audio, surface that limit and require explicit operator acceptance before making completeness claims.",
+      "acceptance": "With separate audio enabled, the independent tenant manifest and job agree by track ID. An unaccounted source count yields incomplete coverage. Repeated runs preserve verified bytes."
+    },
+    {
+      "id": "DISC-02",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "Media work can use up a Zoom continuation token’s lifetime",
+      "source": "zoom_api.py:44,89,90; scheduler.py:240,252,316,453",
+      "test": "test_later_page_starves_when_page_work_exceeds_continuation_lifetime",
+      "reproduction": "Use two pages and a provider clock that expires continuation after 900 seconds. Model 901 seconds of aggregate capture or readback before requesting page two, then repeat. Allow a fast third run as control.",
+      "evidence": "Both slow runs reported partial with only the first ID in SQLite. The second ID was archived when the time cost fell. Real filesystem capture and verification ran, with elapsed provider time simulated.",
+      "impact": "Later pages can remain undiscovered until cloud deletion while busy hosts consume each token. Identical control flow processes hosts before requesting subsequent roster pages. Roster timing was inferred from the call graph.",
+      "correction": "Page roster and metadata into durable work before transfers, decoding, full-archive verification or attendance. Resume incomplete inventory and bound queue growth.",
+      "acceptance": "A fake 15-minute token and first-page media that takes 16 minutes still yield complete later-page file and roster inventories. Interrupt at page boundaries and replay without losing prior identities."
+    },
+    {
+      "id": "DISC-03",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "An active-roster change strands a file while retries repeatedly report success",
+      "source": "discovery_state.py:126,147; scheduler.py:74,240,266,291; worker_runtime.py:444",
+      "test": "test_removed_active_host_creates_successful_empty_retries_for_pending_file",
+      "reproduction": "Discover a processing file on active host A. Return only host B on the next roster, wait past the due time and invoke two automatic retry dispatches 16 minutes apart.",
+      "evidence": "The ordinary job updated account success and two retry jobs reported no recordings with zero awaiting. SQLite continued to hold A’s waiting row. No call attempted the former host.",
+      "impact": "An operator can read repeated successful jobs while a known outstanding file needs a roster/transfer/retention decision. Repeated scheduling consumes quota and may hide the last meaningful event.",
+      "correction": "Persist coverage changes and give departed-host files an explicit unresolved or excluded state with a reason. Require an administrator decision for their disposition and do not rerun ineligible work every quarter-hour.",
+      "acceptance": "A host removed with a pending file yields an accessible account/host/file action with its old scope, leaves the bytes and history intact, and avoids repeated empty retries until configuration or disposition changes."
+    },
+    {
+      "id": "DISC-04",
+      "severity": "P1",
+      "confidence": "High",
+      "title": "Failed historical dates age out of the retry plan",
+      "source": "discovery_state.py:31,50,55,59; scheduler.py:310,324",
+      "test": "test_failed_oldest_sweep_day_falls_out_even_with_continued_provider_retention",
+      "reproduction": "Use a six-day horizon, two-day overlap and one transient failure on the oldest historical sweep day. Keep its recording available. Run eight daily reconciliations, then request the original day explicitly.",
+      "evidence": "First run partial. Eight later runs reported no recordings with zero discovered file rows. A manual request for the omitted day downloaded the retained file.",
+      "impact": "The moving floor can discard an interval known to have failed. A complete forward checkpoint does not mean earlier gaps were resolved. With source expiration this can be permanent.",
+      "correction": "Persist incomplete intervals independently of the moving window and retry them until success or an explicit terminal decision. Show the oldest unresolved date alongside the forward watermark.",
+      "acceptance": "Once an in-horizon date has failed, advance the clock beyond the horizon and retain the recording upstream. Ordinary scheduled work recovers the file or keeps a specific actionable gap visible."
+    },
+    {
+      "id": "DISC-05",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Expiry of a discovery cooldown leaves no due work if file IDs were never listed",
+      "source": "scheduler.py:74,270; discovery_state.py:126,171; worker_runtime.py:280",
+      "test": "test_cooldown_without_file_has_no_automatic_retry_at_expiry",
+      "reproduction": "Return a one-hour provider rate limit on the first list operation, before discovering any file. After two hours make the provider healthy and invoke the background retry dispatcher.",
+      "evidence": "The job reported awaiting retry, but no retry job or provider request followed expiry. The outstanding-file query was empty. A subsequent ordinary manual reconciliation archived the file.",
+      "impact": "The next daily run or operator request can recover. The gap can approach a day despite a short cooldown, reducing retention margin and leaving the operator without a visible scheduled discovery retry.",
+      "correction": "Store roster and interval retries independently from per-file retries. Schedule no earlier than the provider deadline and make the next eligible check visible.",
+      "acceptance": "A throttle on authentication, roster enumeration or first-page listing creates durable due work. Restart the worker and verify one retry after expiry without waiting for the next daily run."
+    },
+    {
+      "id": "DISC-06",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Missed schedule occurrences can disappear before the worker executes",
+      "source": "worker_runtime.py:101,114,265,274,316,325",
+      "test": "test_worker_start_failure_consumes_scheduled_day; test_busy_schedule_at_day_boundary_loses_pending_dispatch",
+      "reproduction": "Inject a thread-start failure after a scheduled job row is created, restore thread startup and tick again the same day. Separately hold the run lock through 23:59 and release just after midnight.",
+      "evidence": "The failed row consumed last_day, the next tick cleared the fault, and no job retried that date. In the busy case there was no scheduled row or misfire record at all.",
+      "impact": "A day can pass with no actual scheduled discovery. Forward catch-up helps on a later run if the data is still retained. The worker history cannot explain every missing dispatch.",
+      "correction": "Persist due occurrences until dispatch actually starts or an explicit misfire policy coalesces them. Record the missed interval, retry failed starts with backoff, and retain actionable health until recovery.",
+      "acceptance": "A busy job spanning midnight and one failed thread start both leave a visible durable occurrence and trigger exactly one catch-up after the obstruction clears. A restarted process reaches the same result."
+    },
+    {
+      "id": "DISC-07",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Contradictory pagination metadata can mark partial inventories complete",
+      "source": "zoom_api.py:64,90,93,101; scheduler.py:316,325; stats_collector.py:41",
+      "test": "test_page_count_incomplete_without_total_or_continuation_is_treated_as_complete",
+      "reproduction": "Supply page_number=1, page_count=2, no next_page_token and no total_records for recordings and participants. Include one participant on the first page.",
+      "evidence": "The recording response produced no_recordings and advanced the host checkpoint. The participant API returned the prefix as a complete list. No tenant was observed emitting this inconsistent response.",
+      "impact": "A degraded response can create an empty-success checkpoint or cache partial attendance. Existing tests cover missing lists, total-count mismatch and repeated tokens.",
+      "correction": "Validate all available pagination signals before declaring success. Keep partial pages and prior complete attendance snapshots if a continuation is missing.",
+      "acceptance": "For recordings, users and attendance, contradictory page metadata always yields incomplete coverage without checkpoint advance or replacing a complete attendance snapshot."
+    },
+    {
+      "id": "DISC-08",
+      "severity": "P2",
+      "confidence": "High",
+      "title": "Optional attendance can occupy every account worker while eligible media waits",
+      "source": "scheduler.py:168,240,267,596; stats_collector.py:41",
+      "test": "test_four_optional_attendance_calls_delay_fifth_accounts_audio",
+      "reproduction": "Run five enabled accounts with one ready file each. Block the first four optional attendance calls at a barrier. Inspect archived rows before releasing them.",
+      "evidence": "Four archived rows existed, and the fifth account had not issued its first listing request. Releasing attendance let the fifth file publish; the final count was five.",
+      "impact": "A long optional API wait can delay ready recordings for queued accounts. The older two-account regression exercises two of four slots and cannot detect this case.",
+      "correction": "Move optional attendance to a separate phase or queue with independent limits. Prioritize ready archival work across all selected accounts.",
+      "acceptance": "With more accounts than worker slots and all optional calls stalled, the remaining accounts’ media can still be discovered and archived. Completed attendance snapshots remain cached."
+    }
+  ]
+}

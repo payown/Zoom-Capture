@@ -1,0 +1,1629 @@
+{
+  "schema_version": 1,
+  "review_date": "2026-11-30",
+  "branch": "codex/production-remediation",
+  "subject_commit": "0067367c464cdb16479fdc059df1d424e613fe3e",
+  "remediation_baseline": "39231d0190e09a9154e051b0c434dd652e4cf490",
+  "original_commit": "06e75871020704d6efad4c58185082f2449f0a04",
+  "decision": {
+    "production": "hold",
+    "controlled_staging": "hold for acceptance or existing-state staging; allow disposable offline engineering only",
+    "weighted_score": 62.875,
+    "rounded_score": 63
+  },
+  "totals": {
+    "original_confirmed": 48,
+    "resolved_locally": 23,
+    "unresolved": 16,
+    "pending_external_acceptance": 9,
+    "additional_original_suspected": 1,
+    "new_by_severity": {
+      "P0": 0,
+      "P1": 11,
+      "P2": 11,
+      "P3": 1
+    }
+  },
+  "original_verification": [
+    {
+      "id": "ARC-01",
+      "title": "Account archive discovery addresses one user and uses an unsupported S2S alias",
+      "original_severity": "P0",
+      "original_classification": "confirmed",
+      "original_defect": "Both connection testing and archive listing address me. The token grant is account-level, while the recording operation lists a single user's files. No host roster is queried.",
+      "original_acceptance": "Two distinct hosts on one account both appear in the archive inventory and failures identify which discovery scope or host was unavailable.",
+      "original_source": [
+        "zoom_api.py:187-195,332-342",
+        "app.py:388-408",
+        "README.md:14-20",
+        "ZOOM_SETUP.md:30-40"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Explicit IDs or paginated active roster. Check recording permission per host and require canonical identity continuity. `zoom_api.py`, `scheduler.py`, `discovery_state.py`",
+      "regression_reviewed": "test_explicit_host_mismatch_fails_closed_and_email_rename_reuses_canonical_object",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The S2S request now names a host and can enumerate two fixture hosts, including continuity after an email rename. The connection test exercises list access. Tenant inventory and actual grants remain open. Separate-track coverage is an additional limitation.",
+      "related_new_findings": [
+        "DISC-01",
+        "DISC-02"
+      ]
+    },
+    {
+      "id": "ARC-02",
+      "title": "Daily discovery advances past delayed, failed and offline dates",
+      "original_severity": "P0",
+      "original_classification": "confirmed",
+      "original_defect": "Each timed run requests only the previous host-local calendar date. Neither job restart nor discovery consults a durable checkpoint or queue.",
+      "original_acceptance": "A delayed file, late sibling, account outage and multi-day process outage all archive without a manual date selection while Zoom still retains the files.",
+      "original_source": [
+        "scheduler.py:200-207,243-265,317-321,419-454",
+        "stats_manager.py:16-33,130-185"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Maintain per-host contiguous forward checkpoints, overlap, retained pending identities and a rotating historic sweep. `discovery_state.py`, `scheduler.py`",
+      "regression_reviewed": "test_catchup_after_outage_and_reconcile_delayed_sibling",
+      "outcome": "unresolved",
+      "independent_evidence": "The recent overlap finds a late sibling and the forward cursor catches up after an outage. In discovery_checks, a failed historical day fell below the moving floor, stayed invisible on eight later runs and downloaded immediately on a manual date run. Known pending files also strand when a host leaves the roster.",
+      "related_new_findings": [
+        "DISC-03",
+        "DISC-04"
+      ]
+    },
+    {
+      "id": "ARC-03",
+      "title": "Different recording IDs share one destination and can be skipped or overwritten",
+      "original_severity": "P0",
+      "original_classification": "confirmed",
+      "original_defect": "A destination consists of account display name, meeting date and sanitized topic. Equal sizes cause an unverified skip. Different sizes lead to replacement. File and meeting IDs are absent from the path.",
+      "original_acceptance": "Every distinct ID has a distinct verified archive object, repeat runs change no verified bytes, and all ambiguous legacy files remain intact.",
+      "original_source": [
+        "file_manager.py:36-78",
+        "scheduler.py:323-366,372-405",
+        "zoom_api.py:266-276",
+        "stats_manager.py:168-185"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Scope identity to account, host, occurrence and file. Reserve readable identity-suffixed destinations without replacing prior bytes. `archive_store.py`, `file_manager.py`",
+      "regression_reviewed": "test_distinct_scoped_ids_and_segments_with_equal_size",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Equal-size segments, same-title collisions and repeated captures retain distinct destination paths and verified IDs. The original filename/size shortcut is resolved locally. PRES-04 is a different restore-only defect where two names share physical storage.",
+      "related_new_findings": [
+        "PRES-04"
+      ]
+    },
+    {
+      "id": "ARC-04",
+      "title": "Failed downloads delete a pre-existing recording",
+      "original_severity": "P0",
+      "original_classification": "confirmed",
+      "original_defect": "The media client stages data but publishes before validation. On a retryable exception the scheduler deletes the final path, including any older file that the client never touched.",
+      "original_acceptance": "An existing verified file is byte-identical after HTTP, ENOSPC, permission and validation failures or competing writers.",
+      "original_source": [
+        "zoom_api.py:249-288",
+        "scheduler.py:372-395,408-417",
+        "file_manager.py:117-123"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "A failed attempt only cleans its private stage. Pre-existing files survive transfer, disk and validation failures. `archive_store.py`, `zoom_api.py`",
+      "regression_reviewed": "test_existing_recording_survives_transfer_and_disk_errors",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The transfer and recovery tests compare actual predecessor bytes after failed writes and validation. The independent interruption sequence checked a separately published tone after every child exit. Loss of a completed private stage before its receipt is a distinct boundary under ARC-13.",
+      "related_new_findings": [
+        "PRES-01"
+      ]
+    },
+    {
+      "id": "ARC-05",
+      "title": "A recording with no decodable audio can be reported and indexed as complete",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The size check only logs a warning. Nonempty MP4 metadata that Mutagen can parse satisfies validation even when the media payload is missing.",
+      "original_acceptance": "A zero-packet, truncated, HTML, JSON, empty or known-size-mismatched candidate never increments successful downloads; a valid file passes and remains readable after restart.",
+      "original_source": [
+        "zoom_api.py:259-276",
+        "scheduler.py:378-405",
+        "file_manager.py:80-115"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Reject truncated containers, invalid size and media without usable decoded audio before publishing. `file_manager.py`, `archive_store.py`",
+      "regression_reviewed": "test_video_without_audio_is_rejected; test_corrupt_empty_non_audio_and_misreported_size",
+      "outcome": "unresolved",
+      "independent_evidence": "The suite rejects zero-packet, empty, damaged, video-only and wrong-size inputs. With no source size, a playable first fragment still passed full decode to its own EOF and was published. The source fixture's independently measured duration exposes missing audio.",
+      "related_new_findings": [
+        "PRES-02"
+      ]
+    },
+    {
+      "id": "ARC-06",
+      "title": "Download flags suppress recovery when the archive file is absent",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The DB and legacy branches check recording ID completion without verifying the indexed path, archive root or file size. Missing files are indistinguishable from valid archives.",
+      "original_acceptance": "Lost or inaccessible local content produces an actionable status; a moved, verified file can be re-associated without renaming it or downloading it again.",
+      "original_source": [
+        "scheduler.py:333-344",
+        "stats_manager.py:168-185",
+        "config_manager.py:258-265"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Reconcile actual bytes and current source size against receipts. Repair missing files and account for a root change or an unambiguous move. `archive_store.py`, `scheduler.py`, `stats_manager.py`",
+      "regression_reviewed": "test_changed_source_size_survives_restart_relocation_and_retry; test_verified_counts_follow_ledger_and_configured_root",
+      "outcome": "unresolved",
+      "independent_evidence": "A same-root move with one matching hash and the first relocation with bytes present both work. An empty first scan at a replacement root followed by restoration of the exact known bytes left the object pending. A standalone refresh also reported a missing object as verified.",
+      "related_new_findings": [
+        "PRES-03",
+        "PRES-04",
+        "PRES-05"
+      ]
+    },
+    {
+      "id": "ARC-07",
+      "title": "Download All stops after two empty months even if older recordings remain",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Manual all-history mode stops after two consecutive months without meetings and has a fixed 120-month ceiling. A partial current month counts toward the two.",
+      "original_acceptance": "A January recording is recovered through two empty months. The interface identifies the exact verified date span and incomplete intervals.",
+      "original_source": [
+        "scheduler.py:243-246,285-301,480-525",
+        "templates/manual_run.html:44-54"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Walk every interval to the configured inclusive horizon even across empty months. `discovery_state.py`, `scheduler.py`",
+      "regression_reviewed": "test_sparse_historical_scan_reaches_named_start",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The bounded history run walks fixed windows through two empty months, retains dates and shows interval outcomes. The failed historic-window retry defect in ARC-02 limits automatic coverage between explicit history runs.",
+      "related_new_findings": [
+        "DISC-04"
+      ]
+    },
+    {
+      "id": "ARC-08",
+      "title": "Malformed or partial discovery responses can discard work or report an empty success",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Missing meetings defaults to an empty page, missing IDs collapse to one empty session key, and absent URLs raise an unhandled per-file ValueError. A late page failure discards prior page results for archival. A repeated nonempty continuation token has no cycle guard.",
+      "original_acceptance": "No incomplete page marks an interval complete; a malformed file does not suppress a valid sibling; absent IDs cannot produce completed entries.",
+      "original_source": [
+        "zoom_api.py:175-201",
+        "scheduler.py:258-283,317-331,358-376,442-449",
+        "stats_manager.py:144-147,168-176"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Persist valid siblings and pages, detect malformed records, repeated pages and failed continuation. Incomplete windows remain eligible. `zoom_api.py`, `scheduler.py`",
+      "regression_reviewed": "test_malformed_file_does_not_hide_ready_sibling; test_page_failure_preserves_prior_items_and_exposes_incompleteness",
+      "outcome": "unresolved",
+      "independent_evidence": "Valid siblings survive malformed records and legitimate continuation pages are consumed. A contradictory page count with no total or continuation nevertheless committed an empty-success checkpoint in the independent fixture.",
+      "related_new_findings": [
+        "DISC-02",
+        "DISC-07"
+      ]
+    },
+    {
+      "id": "ARC-09",
+      "title": "Media retries repeat stale URLs or credentials and disregard provider backoff",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "JSON API calls refresh after 401 and retry on 429/5xx. Media GETs use a separate code path; outer retries reuse the same locator with fixed waits. Discovery caps numeric Retry-After at 60 seconds, even when the provider specifies longer.",
+      "original_acceptance": "A stale credential or locator can recover using fresh data, retry scheduling respects a 120-second server delay, and unrecoverable files are visible by identity.",
+      "original_source": [
+        "zoom_api.py:63-95,119-151,250-275",
+        "scheduler.py:368-376,408-428"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Renew authentication, refresh expired locators by stable file ID and persist provider cooldowns. `zoom_transport.py`, `zoom_api.py`, `scheduler.py`, `discovery_state.py`",
+      "regression_reviewed": "test_media_locator_refresh_and_scoped_stats; test_provider_cooldown_survives_restart_and_other_account_finishes",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The HTTP fixture verifies one renewal, reacquisition of a changed locator, redacted failure and the offered delay. A tenant-signed URL and regional delivery still need verification. The separate pre-file discovery cooldown defect lacks a scheduled retry.",
+      "related_new_findings": [
+        "DISC-05"
+      ]
+    },
+    {
+      "id": "ARC-10",
+      "title": "Participant collection treats incomplete pages as complete and misaddresses some instances",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Instance UUIDs are inserted raw into the path. The endpoint requires double encoding when the UUID contains a slash. An HTTP failure returns the list accumulated so far with no completeness signal.",
+      "original_acceptance": "Slash-containing instances use the documented encoding; a later page error leaves prior verified attendance intact and reports incomplete.",
+      "original_source": [
+        "zoom_api.py:297-330",
+        "stats_collector.py:27-48",
+        "scheduler.py:303-315"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Encode occurrence UUIDs per Zoom rules. Preserve complete attendance snapshots; incomplete pagination remains retryable. `zoom_api.py`, `stats_collector.py`, `scheduler.py`",
+      "regression_reviewed": "test_participant_encoding_and_atomic_failure; test_empty_complete_snapshot_cached_but_failed_fetch_retried",
+      "outcome": "unresolved",
+      "independent_evidence": "The encoded occurrence route and ordinary pagination are corrected, and the failure path preserves an earlier attendance snapshot. An inconsistent final-page signal returned a participant prefix as complete. Native grants also remain unqualified.",
+      "related_new_findings": [
+        "DISC-07"
+      ]
+    },
+    {
+      "id": "ARC-11",
+      "title": "Segment storage date silently uses meeting start rather than the file start",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The scheduler ignores each file's recording_start and takes the date of meeting.start_time directly. An absent/malformed date falls back to the requested date or host-local yesterday.",
+      "original_acceptance": "Cross-midnight files expose both timestamps and are searchable under their actual segment day; storage and UI follow the documented date policy.",
+      "original_source": [
+        "scheduler.py:268-279,351-358,528-545",
+        "stats_manager.py:140-158"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Use segment start in UTC for archive placement with meeting-start fallback. Preserve the meeting day for source discovery. `scheduler.py`, `discovery_state.py`",
+      "regression_reviewed": "test_catchup_after_outage_and_reconcile_delayed_sibling; test_two_hosts_siblings_partial_second_page_and_repeat",
+      "outcome": "unresolved",
+      "independent_evidence": "The independent cross-midnight fixture landed in the correct segment-date directory. The provider table kept two dates, the reporting row kept meeting start, and a query for the segment day returned no meeting. The original requirement included access to both instants and lookup by segment date.",
+      "related_new_findings": []
+    },
+    {
+      "id": "ARC-12",
+      "title": "Filename character truncation can still exceed filesystem byte limits",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The 200-character truncation counts Python characters before a date prefix and extension. On byte-limited native filesystems, multibyte Unicode titles can exceed a component's limit.",
+      "original_acceptance": "A multibyte title at or beyond component limits archives uniquely on supported filesystems and the full original title remains accessible.",
+      "original_source": [
+        "file_manager.py:35-62",
+        "scheduler.py:351-362,408-428"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Normalize filenames, reserve byte budgets for identity suffixes, and protect reserved device names. `file_manager.py`, `archive_store.py`",
+      "regression_reviewed": "test_unknown_long_titles_and_directory_components",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The name builder truncates normalized UTF-8 by bytes before adding the identity suffix. The long-title test covers valid multibyte boundaries and reserved components. Qualification of total path length and mount-specific limits remains necessary.",
+      "related_new_findings": []
+    },
+    {
+      "id": "ARC-13",
+      "title": "Abrupt termination leaves stages and can bypass validation on restart",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The stage is cleaned only when Python catches a normal exception. Publishing before validation opens a crash interval where the next run's size-only skip bypasses validation entirely.",
+      "original_acceptance": "Forced stops at write, validate, publish and commit converge to one verified object or a visible pending retry and never delete earlier verified bytes.",
+      "original_source": [
+        "zoom_api.py:249-288",
+        "scheduler.py:356-386",
+        "file_manager.py:71-101"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Persist ownership, validation and publication transitions. Restart recovers or restages interrupted attempts under native locks. `archive_store.py`, `zoom_api.py`",
+      "regression_reviewed": "test_abrupt_child_exits_and_competing_processes; test_sql_failure_after_publication_recovers_without_retransfer",
+      "outcome": "unresolved",
+      "independent_evidence": "Process death at committed writing, validated, published and verified boundaries was recoverable on local storage. Killing the worker just before the validated SQL transition, or aborting that transition, made cleanup retire a complete private copy. Recovery required a still-accessible upstream.",
+      "related_new_findings": [
+        "PRES-01",
+        "PRES-03"
+      ]
+    },
+    {
+      "id": "CFG-01",
+      "title": "Concurrent settings and account edits can erase each other",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Each load and save holds a file lock; business operations release it between snapshot and replacement.",
+      "original_acceptance": "Parallel writers in threads and processes preserve unrelated changes and generate visible conflicts for incompatible edits.",
+      "original_source": [
+        "config_manager.py:98-154,166-283",
+        "app.py:327-341",
+        "stats_manager.py:96-124"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Hold the cross-process lock across complete mutations, including normalized name conflicts and first-owner enrollment. `config_manager.py`",
+      "regression_reviewed": "test_threads_and_processes_preserve_mutations; test_duplicate_account_names_are_atomic_for_add_and_edit; test_conflicting_edits_return_409_but_nonoverlapping_updates_merge",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The process lock spans the read, mutation and replacement. Two spawned writers preserved independent settings in operator_rehearsal. The web tests also require field conflicts to return 409 and independent edits to merge. Legacy whole-snapshot imports retain their documented replacement semantics.",
+      "related_new_findings": []
+    },
+    {
+      "id": "CFG-02",
+      "title": "Invalid configuration can prevent startup or silently diverge from the active schedule",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Loading backfills keys but does not validate root/field types or recover previous settings. An empty run time can be persisted. The reschedule wrapper absorbs failures.",
+      "original_acceptance": "Valid legacy and unknown fields round-trip. Invalid payloads return field errors and preserve both the old file and active schedule. Corrupt files are preserved for recovery.",
+      "original_source": [
+        "config_manager.py:123-153,184-199,233-243",
+        "app.py:433-468,787-792",
+        "scheduler.py:93-105,122-135,609-617"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Validate schema, time and zone before saving. Preserve damaged originals, name recovery actions, and expose clock errors. `config_manager.py`, `app.py`, `service.py`, `worker_runtime.py`",
+      "regression_reviewed": "test_corrupt_file_preserved_and_invalid_settings_rejected; test_invalid_settings_preserve_active_schedule",
+      "outcome": "unresolved",
+      "independent_evidence": "Malformed JSON and rejected settings preserve the predecessor in the published tests. Removing config.json from populated synthetic state made check-config create an empty configuration and report success alongside the old recording history. An administrator cannot rely on this check during partial restore.",
+      "related_new_findings": [
+        "OPS-R2",
+        "OPS-R3"
+      ]
+    },
+    {
+      "id": "DB-01",
+      "title": "Startup migration discards unmigrated entries and freezes incomplete metadata",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Migration counts ignored inserts, skips errors and removes the entire historical list after any apparent success. Later insert-or-ignore never fills missing metadata.",
+      "original_acceptance": "Originals survive failures and rollback. Seed conflicts, corrupt entries and repeated imports yield exact accepted, unresolved and verified counts.",
+      "original_source": [
+        "app.py:47-51",
+        "stats_manager.py:91-127,130-174",
+        "config_manager.py:123-134"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Use a repeatable SQLite transaction for schema upgrade and merge valid JSON history idempotently without discarding unaccepted entries. `stats_manager.py`",
+      "regression_reviewed": "test_repeatable_old_database_migration; test_legacy_rows_enriched_and_invalid_source_retained",
+      "outcome": "unresolved",
+      "independent_evidence": "Interrupted DDL rolled back twice with the old row intact, and ordinary imports are repeatable. Competing path hints for one legacy identity produced no conflict warning, and an originally legal null file ID stopped every migration attempt. The existing happy-path restore checks do not cover either case.",
+      "related_new_findings": [
+        "PRES-06",
+        "OPS-R1"
+      ]
+    },
+    {
+      "id": "DB-02",
+      "title": "Statistics count file rows and attendance joins as independent meetings",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Duration is duplicated per file or combined with SUM(DISTINCT duration). Attendance is appended on each collection and joined once per recording. Meeting export uses any downloaded file for Yes. End-date text excludes the final second with a UTC suffix.",
+      "original_acceptance": "The fixture yields 60 meeting-minutes and 60 attendance-seconds; filtered exports and UI agree on complete, partial and boundary-day rows.",
+      "original_source": [
+        "stats_manager.py:187-207,211-273,274-286,304-317,330-345,373-419",
+        "app.py:676-772",
+        "templates/stats.html:235-272"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Aggregate by account and meeting before sum or join. Cache whole attendance snapshots; require all eligible M4A rows verified for a meeting. `stats_manager.py`, `stats_collector.py`",
+      "regression_reviewed": "test_account_scoped_identity_meeting_duration_and_csv; test_participant_snapshot_idempotent_filtered_and_expired",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Fixture totals group by account and occurrence before summing and joining. Tests verify 60 minutes for two equal-duration meetings, 60 attendance seconds, partial-download reporting and the last UTC day. A synthetic reused file ID remains outside the provider's stated uniqueness contract.",
+      "related_new_findings": []
+    },
+    {
+      "id": "DB-03",
+      "title": "Web readers and background writers share one SQLite transaction context",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The application-global manager creates one connection with check_same_thread disabled and no transaction ownership. WAL isolates connections; all threads here can see the same uncommitted writes.",
+      "original_acceptance": "A second reader cannot see an uncommitted batch. Concurrent claims, commit failures and rollbacks affect only their owner.",
+      "original_source": [
+        "stats_manager.py:65-75,130-178,187-211",
+        "app.py:47-52,676-773"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Use short-lived connections and transactions scoped to each reader or writer. `stats_manager.py`, `worker_runtime.py`, `archive_store.py`",
+      "regression_reviewed": "test_readers_do_not_see_uncommitted_writes; test_process_ownership_and_abandoned_run",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Independent readers use separate connections, the uncommitted-delete test sees the original rows, and interrupted schema changes roll back as a unit. The native SQLite WAL version needs separate qualification even with correct application transaction ownership.",
+      "related_new_findings": [
+        "PRES-07"
+      ]
+    },
+    {
+      "id": "DEP-01",
+      "title": "Dependency ranges admit publicly affected builds and cannot reproduce a deployment",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The audit host satisfies direct ranges while carrying affected versions of Requests and urllib3. No tested lock or hashes identify a deployment. The cryptography upper bound excludes all releases from 44 onward.",
+      "original_acceptance": "A clean supported environment resolves to the approved inventory with verified hashes. Each actionable advisory is patched or has a named, time-bound exception and verified exposure analysis.",
+      "original_source": [
+        "requirements.txt:1-8",
+        "README.md:39-54"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Pin the runtime graph, upgrade affected distributions, review each historical advisory and check the clean environment. `requirements.txt`, `tools/check_dependencies.py`, `docs/remediation/DEPENDENCY-REVIEW.md`",
+      "regression_reviewed": "33 official PyPI release lookups (31 runtime, 2 test-only), npm audit, pip check and corrected suite in isolated environment",
+      "outcome": "unresolved",
+      "independent_evidence": "A clean Windows install and dependency checks succeeded. All 33 exact Python pins and the npm lock had zero active registry matches. Python installs have no project-approved artifact hashes, the native SQLite build is in an affected range and the target decoder is unqualified. Version pinning alone falls short of the original acceptance criterion.",
+      "related_new_findings": [
+        "PRES-07"
+      ]
+    },
+    {
+      "id": "OPS-01",
+      "title": "A restarted scheduler advertises future jobs that its executor rejects",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Stop then Start reuses a shut-down thread pool. Status uses a local flag and the trigger’s future timestamp.",
+      "original_acceptance": "Multiple stop/start cycles each dispatch exactly one due job. An injected executor failure marks scheduler unhealthy.",
+      "original_source": [
+        "scheduler.py:78-120,136-144,596-607",
+        "app.py:645-664",
+        "templates/dashboard.html:12-30"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Start, stop and re-enable the durable owner clock. Report actual owner/heartbeat and failed dispatch. `worker_runtime.py`",
+      "regression_reviewed": "test_scheduler_restart_and_single_dispatch_each_day; test_dispatch_failure_exposes_unhealthy_clock",
+      "outcome": "unresolved",
+      "independent_evidence": "Start, stop and restart work in the ordinary clock test. A failed worker start consumed the scheduled date. A busy job crossing midnight left no scheduled occurrence to run. The next successful clock tick could clear health without dispatching it.",
+      "related_new_findings": [
+        "DISC-06"
+      ]
+    },
+    {
+      "id": "OPS-02",
+      "title": "Manual and scheduled runs can write concurrently and mask active work",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Admission checks and the worker’s running flag occupy separate critical sections. Cron calls the worker directly. State and locks belong to one process.",
+      "original_acceptance": "Submit concurrently from two clients and a scheduled tick in two workers. Each identity has one owner, each accepted run a durable terminal state.",
+      "original_source": [
+        "scheduler.py:83-90,146-181,464-473",
+        "app.py:610-634"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Acquire the native run lock before dispatch, persist selected work and recover ownerless jobs. Workers use one configuration snapshot. `worker_runtime.py`, `scheduler.py`",
+      "regression_reviewed": "test_process_ownership_and_abandoned_run; test_busy_clock_dispatches_once_after_manual_completion",
+      "outcome": "resolved_locally",
+      "independent_evidence": "For the supported shared local state DB, two contenders and a scheduled tick could not release the current owner's run lock. Status stayed running until the owner finished. Independent databases are separate ownership domains and require operational isolation.",
+      "related_new_findings": [
+        "DISC-06"
+      ]
+    },
+    {
+      "id": "OPS-03",
+      "title": "Success timestamps and logs cannot reconstruct account coverage",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Empty discoveries bypass the account timestamp; a finished loop updates it after download failures. Completed runs exist chiefly in process memory. The daily log collapses successes to counts and errors to categories.",
+      "original_acceptance": "Zero-result success, partial, failed, skipped and unknown remain distinguishable across restart and can be traced from run to file.",
+      "original_source": [
+        "scheduler.py:317-321,419-454,463-477,547-594",
+        "config_manager.py:278-284",
+        "templates/accounts.html:39-42",
+        "app.py:555-580"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Persist attempted, active, fully successful, failed, waiting and partial results with per-host intervals and error categories. `worker_runtime.py`, `scheduler.py`, `discovery_state.py`",
+      "regression_reviewed": "test_no_roster_auth_failure_and_known_empty_are_distinct; test_undue_retry_and_missing_availability_never_become_empty_success",
+      "outcome": "unresolved",
+      "independent_evidence": "Run histories and IDs survived restart. When a host disappeared, a retained waiting file coexisted with two successful empty retries and an updated account-success indicator. The status did not tell the operator which item remained at risk.",
+      "related_new_findings": [
+        "DISC-03",
+        "PRES-05"
+      ]
+    },
+    {
+      "id": "OPS-04",
+      "title": "Daily logger keeps an obsolete directory and can fail after success is published",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "A logger named solely for the current date retains its first file handler. Each new day adds another registered handler without closing older ones. Rotation limits siblings for one date only.",
+      "original_acceptance": "Old handlers close, the new path receives the next entry, rotation remains browsable and failure to persist a result is visible.",
+      "original_source": [
+        "scheduler.py:463-473,547-594",
+        "app.py:555-603"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Choose current log directory per job, rotate by size and record a log-write failure before publishing terminal status. `worker_runtime.py`, `log_storage.py`",
+      "regression_reviewed": "test_logging_reconfiguration_and_failure; test_unexpected_daily_or_rotated_log_attachment_is_preserved",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Changing the log path affected the next job, and final status reflected a failed write. Tests exercise rotation and attachment checks. Loss of both log and SQLite storage necessarily limits what the process can persist.",
+      "related_new_findings": []
+    },
+    {
+      "id": "OPS-05",
+      "title": "Web process ownership makes unattended deployment fragile",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Service templates invoke Flask’s development server. WSGI import creates/migrates data and constructs a process-local scheduler, but only the script entry point starts scheduling. Multiple workers can each receive Start/run commands.",
+      "original_acceptance": "Native service boots, web restarts, multi-worker requests and TERM during staging leave exactly one owner; a stale heartbeat is visible.",
+      "original_source": [
+        "app.py:13,47-52,778-794",
+        "scheduler.py:78-116,146-165",
+        "services/zoom-archival.service:5-14",
+        "services/zoom-archival.plist:6-22"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Remove import-time initialization. Run Waitress with a service-owned clock, OS locks, bounded requests and orderly shutdown. `service.py`, `app.py`, `worker_runtime.py`, `services/`",
+      "regression_reviewed": "test_server_loopback_shutdown; test_process_ownership_and_abandoned_run",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The temporary Waitress service started on loopback, stopped, and released its scheduler lock. The unit/plist tests parse configuration and mock shutdown. Native boot, TERM during active work, supervisor restart and target service ACLs still require observation.",
+      "related_new_findings": [
+        "OPS-R3"
+      ]
+    },
+    {
+      "id": "OPS-06",
+      "title": "Wall-clock schedule and archive dates lack an explicit timezone policy",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Cron uses host local time, yesterday uses the host calendar, and filenames use the date represented by Zoom’s meeting timestamp. No operator-selected IANA zone or daylight-transition policy is saved.",
+      "original_acceptance": "Both US zones, both DST transitions, leap day and year rollover produce a documented schedule and complete source interval.",
+      "original_source": [
+        "scheduler.py:93-103,197-207,528-545",
+        "app.py:288-300",
+        "templates/settings.html:35-40"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Configure an IANA zone for one dispatch per local date; use UTC provider and segment dates. `config_manager.py`, `worker_runtime.py`, `scheduler.py`",
+      "regression_reviewed": "test_gap_fold_leap_and_year_boundary; test_scheduler_restart_and_single_dispatch_each_day",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The deadline tests cover both US zones, spring gaps, fall folds, leap day and year-end. An ordinary restart with the same local date deduplicates dispatch. A missed occurrence across midnight remains separately open under OPS-01.",
+      "related_new_findings": []
+    },
+    {
+      "id": "PERF-01",
+      "title": "A dashboard request synchronously scans and stats the entire archive",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Every server-rendered dashboard GET walks each date subtree and calls stat for every M4A. An exception is swallowed at the page, so unavailable totals can look like zeros.",
+      "original_acceptance": "Repeated dashboard reads perform no per-recording filesystem calls; rescans pick up manually added/removed files and expose the most recent successful inventory timestamp.",
+      "original_source": [
+        "app.py:249-262",
+        "file_manager.py:125-157"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Dashboard summary and inventory pages query the index. Physical scans happen in archival work or the explicit scan command. `app.py`, `archive_store.py`",
+      "regression_reviewed": "test_summary_and_browsing_never_walk_physical_archive; test_unscanned_root_and_completed_scan_are_distinguishable",
+      "outcome": "unresolved",
+      "independent_evidence": "Patched filesystem-walk tests and endpoints show dashboard reads use the index. The physical scan removes a missing legacy path, but scanning after loss of a verified file still reports a new inventory timestamp and the old verified count. The full refresh acceptance condition fails.",
+      "related_new_findings": [
+        "PRES-05"
+      ]
+    },
+    {
+      "id": "PERF-02",
+      "title": "Optional attendance requests precede media processing on every repeated scan",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Occurrence IDs are deduplicated only within the current account's candidate list. The worker fetches attendance again for every rediscovered occurrence before it checks whether the media was previously completed.",
+      "original_acceptance": "Reprocessing 100 already-archived meetings with verified attendance produces zero new participant reads unless a refresh is due. Unavailable attendance cannot delay publication of ready audio.",
+      "original_source": [
+        "scheduler.py:258-265,303-315,324-344",
+        "stats_collector.py:27-48",
+        "zoom_api.py:290-330"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Move optional attendance after media, opt in explicitly and cache successful snapshots including empty ones. `stats_collector.py`, `scheduler.py`, `stats_manager.py`",
+      "regression_reviewed": "test_slow_account_isolated_and_participant_work_runs_after_media",
+      "outcome": "unresolved",
+      "independent_evidence": "Completed attendance snapshots are cached. The existing two-account test uses only half the available slots. In the five-account check, four blocked optional attendance calls delayed the fifth account's first media listing until released.",
+      "related_new_findings": [
+        "DISC-08"
+      ]
+    },
+    {
+      "id": "PERF-03",
+      "title": "Log viewing and optional refresh rebuild the entire daily response",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The handler reads the entire active log and serializes the complete selection to JSON. The errors filter first allocates every line, and each optional 30-second refresh repeats the work even if the log is unchanged.",
+      "original_acceptance": "Loading or refreshing an unchanged large log sends a bounded or empty response; older lines and the full download remain accessible, including across rotation.",
+      "original_source": [
+        "app.py:556-580",
+        "templates/logs.html:49-77,94-103"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Bound log reading by bytes, page older output and detect unchanged rotating logs on refresh. `app.py`, `static/js/`, `templates/logs.html`",
+      "regression_reviewed": "test_log_pages_rotate_and_bound_reads",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The API returns a bounded page or an unchanged version and exposes older and full content across rotation. Independent browser work found a recovery defect when an unchanged response follows a failed poll. The original unbounded-read defect is locally resolved.",
+      "related_new_findings": [
+        "AX-02"
+      ]
+    },
+    {
+      "id": "QA-01",
+      "title": "The baseline has no executable regression suite or CI gate",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The original checkout has no project tests or workflow. The long worker duplicates audio selection from an unused client helper, making independent behavior changes hard to verify.",
+      "original_acceptance": "A clean checkout runs regression tests on supported Python versions in CI; deliberately breaking collision/validation/catch-up guarantees fails CI.",
+      "original_source": [
+        "requirements.txt",
+        "repository root and .github/workflows at baseline",
+        "scheduler.py:167-478",
+        "zoom_api.py:204-232"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Add isolated regression, integration, fault injection, multi-process and browser checks plus credential-free CI configuration. `tests/`, `.github/workflows/`, `requirements-dev.txt`",
+      "regression_reviewed": "Complete suite and browser run in TEST-RESULTS.md",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The permanent suite and a six-cell CI definition exist. The full test command actually ran on Windows. A remote matrix run and evidence that deliberately breaking the required invariants fails CI were unavailable at this local-only tip.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-01",
+      "title": "Service templates accept a publicly known session signing key",
+      "original_severity": "P0",
+      "original_classification": "confirmed",
+      "original_defect": "The signing-key guard recognizes an empty value and one unrelated sample string. Both distributed service templates set a different fixed sample.",
+      "original_acceptance": "Key validator rejects every shipped template and accepts a generated key. Existing sessions become invalid on rotation. No secret appears in service metadata or logs.",
+      "original_source": [
+        "app.py:30-39,131-142",
+        "services/zoom-archival.service:12-15",
+        "services/zoom-archival.plist:22-30"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Remove distributed public signing keys. Generate a durable owner-only per-install key or validate an administrator-provided secret. `runtime_secrets.py`, `service.py`, `services/`",
+      "regression_reviewed": "test_units_use_service_identity_and_no_public_keys",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Both native service templates omit the public literal. Random per-install keys persist and the original placeholders fail validation. Separate installations receive different keys. Previously provisioned external secrets still require operator rotation.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-02",
+      "title": "First-run ownership and dashboard credentials cross a plaintext network boundary",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The documented command starts an HTTP listener on every IPv4 interface. Initial administrator setup needs no proof of local ownership. The session cookie does not explicitly require HTTPS.",
+      "original_acceptance": "Fresh install permits owner enrollment only. Remote mode requires TLS, emits secure cookie/HSTS as appropriate and cannot be reached through an unmanaged plaintext listener.",
+      "original_source": [
+        "app.py:131-142,180-196,207-227,787-794",
+        "README.md:58-72",
+        "services/zoom-archival.service:6-10",
+        "services/zoom-archival.plist:7-16"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Require local owner code, CSRF and a password for enrollment. Bind loopback and enforce secure remote transport and protected cookies. `runtime_secrets.py`, `app.py`, `service.py`, `services/`",
+      "regression_reviewed": "test_owner_csrf_transport_and_secret_mask; test_secure_cookie_and_persistent_tab_tokens",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The standalone WSGI service bound loopback. Flask route tests cover owner-code enrollment, HTTP rejection and secure-cookie behavior. Real TLS termination, the proxy's allowed hosts and header handling remain installation-specific.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-03",
+      "title": "Missing or invalid encryption keys silently change credential handling",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "A missing or malformed Fernet key leaves the cipher unset. Writes then persist the clear client secret. Wrong or missing decryption keys return ciphertext as a usable credential.",
+      "original_acceptance": "Unset, invalid, wrong and rotated keys yield explicit safe outcomes. A backed-up configuration and matching key restore synthetic accounts without revealing a secret.",
+      "original_source": [
+        "config_manager.py:40-96,99-122,166-182",
+        "app.py:12-13,47-52",
+        "services/zoom-archival.service:13-15",
+        "services/zoom-archival.plist:22-30",
+        "README.md:54-72"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Encrypt plaintext credentials on upgrade. Preserve original ciphertext and refuse incorrect or unavailable keys. `runtime_secrets.py`, `config_manager.py`",
+      "regression_reviewed": "test_keys_are_stable_and_fail_closed; test_secret_directory_is_synced_before_migrating_plaintext",
+      "outcome": "resolved_locally",
+      "independent_evidence": "With the generated key removed or replaced by a different valid key, a fresh manager refused the protected data and preserved ciphertext. Restoring the exact key recovered the test account. The legacy-environment-key restore worked too. Losing every matching key requires reissuing provider credentials.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-04",
+      "title": "Archive directory components and the path write probe can affect unrelated files",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "An editable display name is combined with an archive root as a path. Existing directories and links are followed. The path probe writes and unlinks a predictable child filename even if it already exists.",
+      "original_acceptance": "Names cannot escape the selected root on Windows/POSIX. Path testing preserves every pre-existing file, handles concurrent checks and respects the configured link policy.",
+      "original_source": [
+        "file_manager.py:27-33,64-70",
+        "app.py:322-339,354-365,449-503,557-601",
+        "scheduler.py:355-377,387-414"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Constrain archive paths, refuse links/junctions and storage-boundary changes, sanitize path components and use a unique write probe. `file_manager.py`, `archive_store.py`, `app.py`, `log_storage.py`",
+      "regression_reviewed": "test_root_below_linked_parent_refused_even_if_leaf_is_regular; test_writable_probe_preserves_existing_file; test_unexpected_daily_or_rotated_log_attachment_is_preserved",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "Component/path checks, exclusive temporary probes and singly linked log opens address the original local defects. Regressions verify predecessor contents. POSIX, junction, ACL and target storage behavior across the intended deployment are still open.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-05",
+      "title": "The dashboard password verifier uses one fast hash",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Salted SHA-256 lacks the computational and memory cost expected of a password verifier.",
+      "original_acceptance": "Both legacy migration and newly set password verification pass. Verifier parameters are stored, adjustable and independent salts are used.",
+      "original_source": [
+        "app.py:109-111,156-166,187-195",
+        "config_manager.py:244-254"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Use a slow salted verifier, verify legacy hashes and upgrade under compare-and-swap after successful authentication. `app.py`, `config_manager.py`",
+      "regression_reviewed": "test_legacy_login_migrates_once_and_resets_session",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The replacement uses Werkzeug's salted password verifier and compare-and-swap for a verified legacy hash. The independent restore actually logged in through both versions and checked that the new verifier differed. Rolling back requires the old config snapshot.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-06",
+      "title": "Editable account names are embedded in executable event-handler text",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The delete handler treats an account display name as JavaScript string content inside an HTML attribute. HTML autoescaping is insufficient for this second parsing context; CSP permits inline scripts.",
+      "original_acceptance": "Names with quotes, Unicode and punctuation appear literally. Browser source contains no executable interpolation of account names.",
+      "original_source": [
+        "templates/accounts.html:45-57,320-333",
+        "app.py:213-221,322-339,354-365"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Carry account data through escaped text/data and event listeners. Avoid interpolating editable names into executable handlers. `templates/accounts.html`, `static/js/`, `app.py`",
+      "regression_reviewed": "test_owner_csrf_transport_and_secret_mask; browser workflow",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Account labels flow through escaped templates and textContent with static listeners. The browser fixture exercises a punctuation-bearing name and dialog behavior under the application's CSP. No active attack probing was needed to inspect the rendering change.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-07",
+      "title": "Upstream errors and recording URLs can enter logs and job status",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "OAuth errors include raw response text. Download and API exceptions can carry full request URLs; the scheduler logs exceptions and places some exception messages into status.",
+      "original_acceptance": "Synthetic error sentinels are absent from every log/status sink and safe failure categories remain visible.",
+      "original_source": [
+        "zoom_api.py:78-89,145-161,240-263",
+        "scheduler.py:407-416,434-460,583-593",
+        "app.py:409-421,640-643"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Propagate safe categories and expected scope, omit upstream bodies, grant data and authenticated URLs. `zoom_transport.py`, `zoom_api.py`, `scheduler.py`, `worker_runtime.py`",
+      "regression_reviewed": "test_authentication_errors_exclude_upstream_body; test_request_exception_excludes_private_context",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The token and requests failure tests assert that synthetic sensitive context is absent from exceptions. Transport and worker code use safe categories or fixed messages, while job reports retain operational identifiers. Proxy and host logs remain outside this result.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-08",
+      "title": "Spreadsheet exports treat imported meeting and participant text as cell content",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "CSV quoting preserves delimiters but does not give text cells a type. Spreadsheet software can interpret formula-like meeting or participant values when opening an export.",
+      "original_acceptance": "Imported text remains inert and legible in supported spreadsheet apps; JSON retains the original text.",
+      "original_source": [
+        "stats_manager.py:347-365,399-419",
+        "app.py:734-772"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Neutralize formula-prefixed string cells in CSV exports, preserving JSON data and numeric cells. `stats_manager.py`",
+      "regression_reviewed": "test_account_scoped_identity_meeting_duration_and_csv",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "Text-cell protection is centralized and the CSV reader regression verifies the prefixed exported value. JSON returns the underlying text. The original acceptance criterion also calls for importing the output into supported spreadsheet applications, which was not exercised.",
+      "related_new_findings": []
+    },
+    {
+      "id": "SEC-09",
+      "title": "Attendance data persists by default without retention or sidecar safeguards",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Participant names, emails and attendance times enter a long-lived SQLite database if Zoom allows the request. The service offers no independent opt-in or purge policy. Git rules exclude .db files but omit active WAL/SHM sidecars.",
+      "original_acceptance": "Archive works with attendance disabled. Purging removes eligible attendance from active storage and backup policy is explicit. All runtime database files are excluded from Git.",
+      "original_source": [
+        "scheduler.py:299-315",
+        "stats_manager.py:13-49,69-75,187-207",
+        "app.py:726-772",
+        ".gitignore:1-8"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Attendance defaults off, has retention and account boundaries; exclude DB sidecars, logs and archives from Git and protect the state directory. `stats_manager.py`, `config_manager.py`, `scheduler.py`, `app.py`, `.gitignore`, `services/`",
+      "regression_reviewed": "test_participant_snapshot_idempotent_filtered_and_expired; ignored path checks",
+      "outcome": "unresolved",
+      "independent_evidence": "Collection defaults off, old meetings are excluded at selection, and snapshot/purge checks remove eligible rows when invoked. The purge is tied to startup, a settings change or a job reaching usable storage. A continuously running, paused service can retain expired attendance. Backup disposal and target ACLs also remain open.",
+      "related_new_findings": [
+        "PRIV-01"
+      ]
+    },
+    {
+      "id": "SEC-10",
+      "title": "CSRF rotation invalidates further actions on a long-lived page",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The first mutation after the age threshold is accepted and changes the signed session token. The current page continues submitting its original token. Login and setup compare tokens without an age check.",
+      "original_acceptance": "Time-controlled tests cover before/after expiry, login, setup, logout, two tabs and successive mutations with an accessible recovery message.",
+      "original_source": [
+        "app.py:57-104",
+        "static/js/app.js:7-33",
+        "templates/base.html:6,61-65"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Keep valid-session CSRF tokens usable across long-lived tabs and rotate authentication context on sign-in. Reject invalid tokens before mutation. `app.py`, `static/js/`",
+      "regression_reviewed": "test_secure_cookie_and_persistent_tab_tokens; test_legacy_login_migrates_once_and_resets_session; test_session_lifetime_multiple_tabs_and_csrf_reauthentication",
+      "outcome": "unresolved",
+      "independent_evidence": "Long-lived signed sessions and multiple tabs now pass the route checks without rotating a valid CSRF token. The original acceptance calls for accessible reauthentication after expiry. The real account dialog stranded its sign-in link outside the modal and lost entered fields on dismissal.",
+      "related_new_findings": [
+        "AX-01"
+      ]
+    },
+    {
+      "id": "SEC-11",
+      "title": "Bearer authorization is bound to HTTPS but not the initial download origin",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Recording URLs are supplied by the authenticated Zoom API. The client checks only the HTTPS prefix before attaching its OAuth bearer. Redirect policy is the Requests default.",
+      "original_acceptance": "Mocked legitimate regional/CDN flows transfer successfully. Unknown origins and disallowed redirects receive no bearer and produce an actionable error.",
+      "original_source": [
+        "zoom_api.py:203-229,240-261,294-321",
+        "scheduler.py:369-375"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Restrict initial media host and TLS scheme, validate each redirect and remove bearer authorization after an origin change. `zoom_api.py`, `zoom_transport.py`",
+      "regression_reviewed": "test_regional_and_signed_cdn; test_unauthorized_destinations_rejected_and_redacted",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "The transport test checks actual headers on the mocked first and redirected request, boundary validation and the absence of an off-origin bearer. Legitimate regional and signed CDN delivery needs the intended tenant.",
+      "related_new_findings": []
+    },
+    {
+      "id": "UI-01",
+      "title": "Manual completion, authentication errors and path-test results lack an announcement",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "Several user-initiated results change ordinary text or reveal a hidden card without moving focus or updating a live region.",
+      "original_acceptance": "Blind testers hear relevant success or failure once and can navigate to the full details. A spinner alone cannot satisfy the test.",
+      "original_source": [
+        "templates/manual_run.html:91-117,214-260",
+        "templates/dashboard.html:102-110,151-170",
+        "templates/login.html:20,54-60",
+        "templates/setup.html:21,50-53,69-75",
+        "templates/settings.html:73,127-140"
+      ],
+      "remediation_claim": "Resolved, pending external verification.",
+      "implementation_reviewed": "Use persistent status and alert regions for completion, authentication, permission and path results. `app.py`, `templates/`, `static/js/`",
+      "regression_reviewed": "tests/test_web.py; browser workflow",
+      "outcome": "pending_external_acceptance",
+      "independent_evidence": "Chrome exposed the persistent result and details region. Spoken success, failure and terminal announcements once per relevant job require human assistive-technology sessions.",
+      "related_new_findings": [
+        "AX-01",
+        "AX-02"
+      ]
+    },
+    {
+      "id": "UI-02",
+      "title": "Progress polling can stop reflecting work without telling the operator",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The dashboard checks once while idle. During a run, status fetch failures are discarded and previously displayed progress persists. The two-second manual poll competes with the hourly route quota.",
+      "original_acceptance": "An idle page discovers new work; the UI marks interrupted status stale; a long synthetic job remains trackable past an hour; reconnect shows the correct final result.",
+      "original_source": [
+        "templates/dashboard.html:149-170,189",
+        "templates/manual_run.html:201-228",
+        "app.py:41-46,639-642"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Poll durable job identity through active, stale, reconnected and terminal states. Expose last update and leave focus with the user. `worker_runtime.py`, `static/js/`, `templates/`",
+      "regression_reviewed": "tests/test_web.py; browser workflow",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Idle detection, stale feedback, reconnection and exact-job selection passed the browser fixture. The additional 61-minute simulated clock advance retained the right job through partial completion.",
+      "related_new_findings": []
+    },
+    {
+      "id": "UI-03",
+      "title": "Manual run silently disregards individual account exclusions",
+      "original_severity": "P1",
+      "original_classification": "confirmed",
+      "original_defect": "The master checkbox begins checked. Individual changes never update it. When it remains checked the POST omits account_ids and the scheduler selects every enabled account.",
+      "original_acceptance": "Visual and accessible check states match the exact IDs received by the worker for full, partial, empty and disabled-account selections.",
+      "original_source": [
+        "templates/manual_run.html:57-79,154-179,193-206",
+        "app.py:626-633",
+        "scheduler.py:211-216"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Submit the exact selected IDs. Reject empty, unknown and disabled selections; display the accepted roster. `app.py`, `templates/manual_run.html`, `static/js/`, `worker_runtime.py`",
+      "regression_reviewed": "test_selected_accounts_reach_worker_and_disabled_rejected; browser workflow",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The browser checked mixed, full, empty and disabled selections. The route test verifies the actual worker submission IDs and rejects unavailable accounts. No live tenant was necessary to validate selection.",
+      "related_new_findings": []
+    },
+    {
+      "id": "UI-04",
+      "title": "Account validation and secret requirements are difficult to identify from the form",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Invalid save reveals CSS feedback without alerting, focusing or associating it with each control. Editing sets the secret optional but keeps a visible required asterisk. Opening Add again leaves Edit’s placeholder and required state until Save.",
+      "original_acceptance": "A failed save identifies and focuses the first error. Edit and Add both communicate the correct secret requirement before input.",
+      "original_source": [
+        "templates/accounts.html:103-128,225-246,251-266"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Associate credential guidance with inputs, initialize edit/add requirements and focus invalid fields. `templates/accounts.html`, `static/js/`",
+      "regression_reviewed": "tests/test_web.py; browser workflow",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The first invalid field received focus and linked error text after a failed save. Edit-to-Add reset the secret requirement. The expired-session failure is recorded separately under SEC-10.",
+      "related_new_findings": [
+        "AX-01"
+      ]
+    },
+    {
+      "id": "UI-05",
+      "title": "Several spoken control names differ from their visible labels",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "ARIA overrides native labels. The two chart toggles have the same accessible name and retain the same visible label and accessibility state after activation.",
+      "original_acceptance": "Every tested accessible name contains its visible label; both display controls identify their chart, current state and next action.",
+      "original_source": [
+        "templates/base.html:42-46",
+        "templates/manual_run.html:33-38,60-63",
+        "templates/stats.html:65-67,77-79,132-134,438-443"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Use visible labels for controls and identify each chart/table toggle and its state. `templates/base.html`, `templates/manual_run.html`, `templates/stats.html`, `static/js/`",
+      "regression_reviewed": "browser workflow and rendered templates",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The reviewed controls use visible labels, and both chart toggles name their sections, actions and expanded states. Name checks and actual keyboard activation support the original scoped correction.",
+      "related_new_findings": []
+    },
+    {
+      "id": "UI-06",
+      "title": "The statistics filters and exported result scopes disagree",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Apply Filter reloads all sections, but summary, account, topics and types requests ignore range and account. Daily and participants server handlers ignore account. Participants and monthly export ignore selected account; JSON rollup returns daily rows unlike monthly CSV. Meeting export compares ISO timestamps with an inclusive bare end-date string.",
+      "original_acceptance": "Selected-account exports exclude the other fixture account. End-date timestamps are included; JSON and CSV rollups agree; labels identify any global totals.",
+      "original_source": [
+        "templates/stats.html:45-71,233-254,264-290,347-371,397-421,445-451",
+        "app.py:676-735,738-768",
+        "stats_manager.py:235-251"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Apply account and date bounds to scoped views and exports, label all-time panels, and align JSON/CSV monthly granularity. `stats_manager.py`, `app.py`, `templates/stats.html`, `static/js/`",
+      "regression_reviewed": "test_account_scoped_identity_meeting_duration_and_csv; stats route regressions; test_filters_match_monthly_and_meeting_exports_on_final_day",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Account/date bounds, the final UTC day and matching monthly JSON/CSV rows passed. The JSON download link navigates away despite its label, a separate delivery issue.",
+      "related_new_findings": [
+        "AX-03"
+      ]
+    },
+    {
+      "id": "UI-07",
+      "title": "Closing an account Edit or Delete dialog loses the app’s link to its triggering control",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "Edit/Delete open a Bootstrap modal through show() and omit a focus-return handler. Add uses the library’s declarative data API and receives its restoration handler.",
+      "original_acceptance": "Escape, Cancel and Close return to the invoking button; after removal focus reaches an appropriate surviving control.",
+      "original_source": [
+        "templates/accounts.html:45-57,75-83,198-216,235-246,319-323"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Return focus to the invoking account control on dismissal or to a surviving logical control after deletion. `templates/accounts.html`, `static/js/`",
+      "regression_reviewed": "browser keyboard regression",
+      "outcome": "resolved_locally",
+      "independent_evidence": "Cancel and Escape restored the invoking control. The additional deletion check actually removed a disposable account and focus went to the adjacent surviving action. Native screen-reader cursor placement remains a staging check.",
+      "related_new_findings": []
+    },
+    {
+      "id": "UI-09",
+      "title": "Low contrast affects chart/table controls, connection testing and log status",
+      "original_severity": "P2",
+      "original_classification": "confirmed",
+      "original_defect": "The icon-only Test Connection outline uses the pinned Bootstrap info color on a white table. Loading and empty-state log text uses muted gray on a dark background at a small font size.",
+      "original_acceptance": "Default non-text indicators meet 3:1, normal status text meets 4.5:1, and rendered checks cover the supported states.",
+      "original_source": [
+        "templates/accounts.html:49-54",
+        "templates/logs.html:39-40,63-73",
+        "static/css/style.css:40-49,61-63",
+        "templates/base.html:8-10",
+        "templates/stats.html:73-151 (chart/table controls)"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Correct action and log-state contrast and provide visible text indicators. `static/css/`, `templates/logs.html`, `templates/stats.html`, `templates/accounts.html`",
+      "regression_reviewed": "automated browser accessibility scans",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The original chart, connection and log text targets have revised contrast and redundant text. The new browser run found no axe failures but left three different modal elements indeterminate. Their actual contrast and forced-colors behavior need measurement.",
+      "related_new_findings": []
+    },
+    {
+      "id": "IO-01",
+      "title": "Exceptional download cleanup may close a descriptor that another thread has acquired",
+      "original_severity": "P2",
+      "original_classification": "suspected",
+      "original_defect": "The stream transfers ownership of a descriptor into os.fdopen. After that context closes it, the outer exception handler can close the same numerical descriptor again.",
+      "original_acceptance": "Instrument descriptor ownership during pre-open, mid-stream and post-close failures; each allocated descriptor is closed by its owner exactly once.",
+      "original_source": [
+        "zoom_api.py:253-288"
+      ],
+      "remediation_claim": "Resolved and verified.",
+      "implementation_reviewed": "Remove the second raw descriptor close after ownership moves to a context manager. A fault test verifies an independent descriptor remains usable. `zoom_api.py`, `tests/test_archive_transfer.py`",
+      "regression_reviewed": "test_failures_leave_handle_reusable_no_double_close",
+      "outcome": "resolved_locally",
+      "independent_evidence": "The transfer context now owns the descriptor. The stream-error regression asserts no raw os.close call on that path and can unlink the fixture afterward. Despite the tracker wording, it does not instrument a second descriptor. Historical collateral closure remains unobserved. The independent preservation probe retained a separate sentinel descriptor across pre-open, stream and post-close errors.",
+      "related_new_findings": []
+    }
+  ],
+  "new_findings": [
+    {
+      "id": "PRES-01",
+      "title": "A completed private copy is discarded at the SQLite validation boundary",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "archive_store.py:172,183,280,291,298"
+      ],
+      "evidence": "The restart removed the independently matched stage and the error path removed an equivalent complete stage. The unrelated previously verified recording kept its original digest. When the source was unavailable the pending identity could not complete.",
+      "test": "test_synced_complete_stage_retired_on_restart_without_provider; test_real_sql_abort_after_sync_retires_completed_bytes",
+      "reproduction": "Stop the synthetic child immediately before the validated state commit, after decode, file sync and SHA-256. In a second case reject just that state update with a SQLite trigger.",
+      "impact": "Losing the last recoverable local copy requires fresh provider access. Expiry or deletion between attempts can make this permanent. The retry is visible.",
+      "correction": "Retain exclusively owned completed stages through state failures. On restart, establish ownership and fresh independent completeness evidence, repeat full validation and publish only when proven. Preserve ambiguous stages privately for operator recovery.",
+      "acceptance": "Lose the process and the SQLite write at each side of validation, disable the source, restart repeatedly and recover the exact validated bytes with a single public file. Ambiguous or incomplete content must remain unpublished."
+    },
+    {
+      "id": "PRES-02",
+      "title": "Decodable fragment prefixes become verified audio when provider size is absent",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "file_manager.py:104,129,132,143",
+        "archive_store.py:283,286,303"
+      ],
+      "evidence": "A 3,194-byte prefix of a 19,774-byte reference passed full decoding and got a verified receipt. FFprobe measured 0.255 seconds versus 2.023 seconds. Supplying the expected size rejected the same prefix.",
+      "test": "test_decodable_prefix_accepted_without_provider_size",
+      "reproduction": "Generate two seconds of fragmented AAC. Submit the first complete fragment with no expected byte size, then repeat with the known full size.",
+      "impact": "The archive can label materially shortened audio complete. Actual tenant body framing and size availability remain external.",
+      "correction": "Keep decoding to EOF and require independent completeness evidence for an unknown-size fragmented stream. Refresh authoritative source metadata or expose unresolved integrity and retain a private candidate. A length reported by the same shortened response cannot prove the upstream original.",
+      "acceptance": "A short, independently decodable prefix never receives a verified receipt. The independently attested complete object verifies, including when recovered after a restart."
+    },
+    {
+      "id": "PRES-03",
+      "title": "Archive relocation can strand available media and validated stages",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "archive_store.py:185,215,261,309,316,330,360"
+      ],
+      "evidence": "The restored matching public file stayed unidentified and an offline retry failed. The validated stage remained intact on the new root, with no new-root tracked entry for it and no unidentified-file listing. Independently verified prior items associated when present during the first pass.",
+      "test": "test_late_restored_copy_never_adopted; test_verified_copy_pending_publish_in_relocated_root",
+      "reproduction": "Select an empty destination root, reconcile once, then restore the verified copy there and reconcile twice. Separately terminate after validated commit, relocate the tree and reconcile twice.",
+      "impact": "Recovery may depend unnecessarily on the source, consume space for duplicates or leave the only known complete candidate outside operator inventory.",
+      "correction": "Make root reconciliation repeatable for retry rows and previously recorded pre-publication stages. Rebind moved stages only after root identity, path, ownership and checksum checks and expose unresolved cases.",
+      "acceptance": "Partial copy, interrupted reconciliation and late stage restoration converge across repeated starts with source unavailable. The original and restored digests remain intact."
+    },
+    {
+      "id": "PRES-04",
+      "title": "A restored pair of hard links can satisfy two verified ownership receipts",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "archive_store.py:215,222,309,330",
+        "tools/compare_staging_manifest.py:121"
+      ],
+      "evidence": "Both objects became verified at different destination strings; samefile confirmed one physical file. The baseline originals had separate identities and equal digests.",
+      "test": "test_restore_hardlinked_equal_content_can_verify_two_receipts",
+      "reproduction": "Archive two synthetic IDs with identical audio into separate original files. Simulate a deduplicating backup restore to a new root using two hard-linked names, then scan and reconcile.",
+      "impact": "The two receipts share the same damage and in-place edit fate. The staging comparator flags this state when both identities are in its manifest. No byte corruption was observed.",
+      "correction": "Check physical ownership across qualifying receipts when adopting copied or moved files. Report the conflict or make distinct verified copies through the normal publication path.",
+      "acceptance": "Repeat with hardlinked and physically distinct pairs of equal bytes. Reject or resolve the shared physical object, preserve the originals and pass independent identity/physical-file comparison."
+    },
+    {
+      "id": "PRES-05",
+      "title": "Explicit scan publishes a fresh inventory alongside a missing verified file",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "service.py:77",
+        "archive_store.py:360,398,401",
+        "templates/dashboard.html:13",
+        "templates/archive.html:5"
+      ],
+      "evidence": "CLI reported zero indexed files. The verified object still showed verified and the summary still counted one file. Separate host reconciliation corrected the count to zero.",
+      "test": "test_scan_after_deletion_and_before_reconciliation",
+      "reproduction": "Archive one tone, scan, move it out of the archive, invoke the scan-archive command for that state directory, then read inventory and receipts.",
+      "impact": "An administrator checking a manual restore can trust a fresh scan timestamp while a previously verified object is missing. Disabled or excluded hosts can remain stale.",
+      "correction": "Expose physical scan time/count separately from verified receipt coverage, and invalidate or clearly flag missing tracked files during a successful scan under appropriate ownership coordination.",
+      "acceptance": "Removing a known file changes or qualifies its verified status on rescan. The CLI, inventory and dashboard distinguish physical count, last content check and current unknown/missing state."
+    },
+    {
+      "id": "PRES-06",
+      "title": "Migration silently ignores competing history hints and lacks an invalid-row recovery report",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "stats_manager.py:88,96,149,176,184",
+        "docs/remediation/MIGRATION-GUIDE.md:8"
+      ],
+      "evidence": "The first path was stored and migration returned one, then zero. Both JSON entries survived, but no warning identified the competing path. The nullable old primary key caused both schema upgrade attempts to abort and preserved the old row. The old application normally filtered missing IDs.",
+      "test": "test_late_legacy_hint_conflict_unreported; test_incomplete_nullable_legacy_identity_rolls_back",
+      "reproduction": "Import two valid legacy JSON entries naming different paths for the same account and file. In a separate valid old schema seed a NULL text primary key, then initialize twice.",
+      "impact": "Administrators lack an exact accepted/unresolved count. A legal but incomplete legacy SQLite row prevents startup until manually triaged.",
+      "correction": "Preflight old data, preserve and enumerate conflicts and unrepresentable entries in a private migration report, and supply a safe operator decision for each. Require a verified backup before changing original history.",
+      "acceptance": "Disagreeing hints, malformed entries, repeated imports and nullable old rows yield stable per-item dispositions and counts. Interrupted/repeated migration and rollback retain originals."
+    },
+    {
+      "id": "PRES-07",
+      "title": "The tested SQLite runtime predates the vendor correction for rare WAL corruption",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed runtime exposure",
+      "affected_files": [
+        "stats_manager.py:76,87",
+        "scheduler.py:168",
+        "README.md:7",
+        "tools/check_dependencies.py:1"
+      ],
+      "evidence": "CPython 3.13.3 loaded SQLite 3.49.1. SQLite lists this version family as likely affected by the rare WAL-reset bug and names patched releases/backports. This is a native-runtime deployment finding; actual corruption was not observed.",
+      "test": "Runtime version inventory and SQLite vendor advisory, no corruption reproduction",
+      "reproduction": "Read sqlite3.sqlite_version under the candidate interpreter and compare the vendor revision. Inspect WAL initialization and concurrent connections.",
+      "impact": "An affected runtime can corrupt archival metadata during rare concurrent WAL activity. PyPI and npm scans omit the SQLite library bundled with the interpreter.",
+      "correction": "Require a vendor-fixed SQLite build or documented equivalent backport, capture the SQLite build identity and exercise the candidate worker and backup/restore with that build.",
+      "acceptance": "Service interpreter reports SQLite 3.51.3 or newer or a documented fixed backport. Audit evidence ties the exact binary/build to vendor guidance and regression and restore runs pass."
+    },
+    {
+      "id": "PRES-08",
+      "title": "Media writes exceed a known expected length until the transfer finishes",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "zoom_api.py:232,273,290,295",
+        "archive_store.py:280,284"
+      ],
+      "evidence": "All 192 bytes were written. ArchiveStore correctly rejected the completed transfer and preserved the previous archived audio. No network requests or disk exhaustion were involved.",
+      "test": "test_transfer_consumes_all_chunks_despite_known_size",
+      "reproduction": "Supply a fabricated successful 192-byte response in three chunks for an object whose known expected size is 32 bytes.",
+      "impact": "An incorrect upstream object can fill the staging volume despite a known expected size. Read inactivity timeouts do not cap total transfer time while progress continues.",
+      "correction": "For identity encoding compare compatible advertised lengths early and enforce an incremental byte ceiling whenever authoritative size is known. Keep final exact-size validation and complete decode.",
+      "acceptance": "An oversized response is stopped before the excess is written. Unknown-length and valid exact-size transfers still work, prior digests survive and the operator sees an actionable retry."
+    },
+    {
+      "id": "DISC-01",
+      "title": "Separate participant M4As fall outside discovery",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "scheduler.py:398,421,489",
+        "zoom_api.py:147",
+        "README.md:3"
+      ],
+      "evidence": "Job succeeded, counted one file and made no detail request. Only the mixed track acquired a provider_files row. The mock models the field contract, and live representation still requires tenant validation.",
+      "test": "test_participant_audio_omitted_even_when_detail_has_it",
+      "reproduction": "List one mixed track with recording_count=2. Make the second M4A available in the meeting detail response’s participant_audio_files array. Run a single-date job.",
+      "impact": "A tenant enabling separate audio can lose its only opportunity to preserve individual tracks when upstream retention expires. The dashboard does not identify their exclusion.",
+      "correction": "Reconcile both audio collections by stable ID, including detail expansion when the listing lacks the full file set. If the product deliberately restricts capture to mixed audio, surface that limit and require explicit operator acceptance before making completeness claims.",
+      "acceptance": "With separate audio enabled, the independent tenant manifest and job agree by track ID. An unaccounted source count yields incomplete coverage. Repeated runs preserve verified bytes."
+    },
+    {
+      "id": "DISC-02",
+      "title": "Media work can use up a Zoom continuation token’s lifetime",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "zoom_api.py:44,89,90",
+        "scheduler.py:240,252,316,453"
+      ],
+      "evidence": "Both slow runs reported partial with only the first ID in SQLite. The second ID was archived when the time cost fell. Real filesystem capture and verification ran, with elapsed provider time simulated.",
+      "test": "test_later_page_starves_when_page_work_exceeds_continuation_lifetime",
+      "reproduction": "Use two pages and a provider clock that expires continuation after 900 seconds. Model 901 seconds of aggregate capture or readback before requesting page two, then repeat. Allow a fast third run as control.",
+      "impact": "Later pages can remain undiscovered until cloud deletion while busy hosts consume each token. Identical control flow processes hosts before requesting subsequent roster pages. Roster timing was inferred from the call graph.",
+      "correction": "Page roster and metadata into durable work before transfers, decoding, full-archive verification or attendance. Resume incomplete inventory and bound queue growth.",
+      "acceptance": "A fake 15-minute token and first-page media that takes 16 minutes still yield complete later-page file and roster inventories. Interrupt at page boundaries and replay without losing prior identities."
+    },
+    {
+      "id": "DISC-03",
+      "title": "An active-roster change strands a file while retries repeatedly report success",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "discovery_state.py:126,147",
+        "scheduler.py:74,240,266,291",
+        "worker_runtime.py:444"
+      ],
+      "evidence": "The ordinary job updated account success and two retry jobs reported no recordings with zero awaiting. SQLite continued to hold A’s waiting row. No call attempted the former host.",
+      "test": "test_removed_active_host_creates_successful_empty_retries_for_pending_file",
+      "reproduction": "Discover a processing file on active host A. Return only host B on the next roster, wait past the due time and invoke two automatic retry dispatches 16 minutes apart.",
+      "impact": "An operator can read repeated successful jobs while a known outstanding file needs a roster/transfer/retention decision. Repeated scheduling consumes quota and may hide the last meaningful event.",
+      "correction": "Persist coverage changes and give departed-host files an explicit unresolved or excluded state with a reason. Require an administrator decision for their disposition and do not rerun ineligible work every quarter-hour.",
+      "acceptance": "A host removed with a pending file yields an accessible account/host/file action with its old scope, leaves the bytes and history intact, and avoids repeated empty retries until configuration or disposition changes."
+    },
+    {
+      "id": "DISC-04",
+      "title": "Failed historical dates age out of the retry plan",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "discovery_state.py:31,50,55,59",
+        "scheduler.py:310,324"
+      ],
+      "evidence": "First run partial. Eight later runs reported no recordings with zero discovered file rows. A manual request for the omitted day downloaded the retained file.",
+      "test": "test_failed_oldest_sweep_day_falls_out_even_with_continued_provider_retention",
+      "reproduction": "Use a six-day horizon, two-day overlap and one transient failure on the oldest historical sweep day. Keep its recording available. Run eight daily reconciliations, then request the original day explicitly.",
+      "impact": "The moving floor can discard an interval known to have failed. A complete forward checkpoint does not mean earlier gaps were resolved. With source expiration this can be permanent.",
+      "correction": "Persist incomplete intervals independently of the moving window and retry them until success or an explicit terminal decision. Show the oldest unresolved date alongside the forward watermark.",
+      "acceptance": "Once an in-horizon date has failed, advance the clock beyond the horizon and retain the recording upstream. Ordinary scheduled work recovers the file or keeps a specific actionable gap visible."
+    },
+    {
+      "id": "DISC-05",
+      "title": "Expiry of a discovery cooldown leaves no due work if file IDs were never listed",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "scheduler.py:74,270",
+        "discovery_state.py:126,171",
+        "worker_runtime.py:280"
+      ],
+      "evidence": "The job reported awaiting retry, but no retry job or provider request followed expiry. The outstanding-file query was empty. A subsequent ordinary manual reconciliation archived the file.",
+      "test": "test_cooldown_without_file_has_no_automatic_retry_at_expiry",
+      "reproduction": "Return a one-hour provider rate limit on the first list operation, before discovering any file. After two hours make the provider healthy and invoke the background retry dispatcher.",
+      "impact": "The next daily run or operator request can recover. The gap can approach a day despite a short cooldown, reducing retention margin and leaving the operator without a visible scheduled discovery retry.",
+      "correction": "Store roster and interval retries independently from per-file retries. Schedule no earlier than the provider deadline and make the next eligible check visible.",
+      "acceptance": "A throttle on authentication, roster enumeration or first-page listing creates durable due work. Restart the worker and verify one retry after expiry without waiting for the next daily run."
+    },
+    {
+      "id": "DISC-06",
+      "title": "Missed schedule occurrences can disappear before the worker executes",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "worker_runtime.py:101,114,265,274,316,325"
+      ],
+      "evidence": "The failed row consumed last_day, the next tick cleared the fault, and no job retried that date. In the busy case there was no scheduled row or misfire record at all.",
+      "test": "test_worker_start_failure_consumes_scheduled_day; test_busy_schedule_at_day_boundary_loses_pending_dispatch",
+      "reproduction": "Inject a thread-start failure after a scheduled job row is created, restore thread startup and tick again the same day. Separately hold the run lock through 23:59 and release just after midnight.",
+      "impact": "A day can pass with no actual scheduled discovery. Forward catch-up helps on a later run if the data is still retained. The worker history cannot explain every missing dispatch.",
+      "correction": "Persist due occurrences until dispatch actually starts or an explicit misfire policy coalesces them. Record the missed interval, retry failed starts with backoff, and retain actionable health until recovery.",
+      "acceptance": "A busy job spanning midnight and one failed thread start both leave a visible durable occurrence and trigger exactly one catch-up after the obstruction clears. A restarted process reaches the same result."
+    },
+    {
+      "id": "DISC-07",
+      "title": "Contradictory pagination metadata can mark partial inventories complete",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "zoom_api.py:64,90,93,101",
+        "scheduler.py:316,325",
+        "stats_collector.py:41"
+      ],
+      "evidence": "The recording response produced no_recordings and advanced the host checkpoint. The participant API returned the prefix as a complete list. No tenant was observed emitting this inconsistent response.",
+      "test": "test_page_count_incomplete_without_total_or_continuation_is_treated_as_complete",
+      "reproduction": "Supply page_number=1, page_count=2, no next_page_token and no total_records for recordings and participants. Include one participant on the first page.",
+      "impact": "A degraded response can create an empty-success checkpoint or cache partial attendance. Existing tests cover missing lists, total-count mismatch and repeated tokens.",
+      "correction": "Validate all available pagination signals before declaring success. Keep partial pages and prior complete attendance snapshots if a continuation is missing.",
+      "acceptance": "For recordings, users and attendance, contradictory page metadata always yields incomplete coverage without checkpoint advance or replacing a complete attendance snapshot."
+    },
+    {
+      "id": "DISC-08",
+      "title": "Optional attendance can occupy every account worker while eligible media waits",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "scheduler.py:168,240,267,596",
+        "stats_collector.py:41"
+      ],
+      "evidence": "Four archived rows existed, and the fifth account had not issued its first listing request. Releasing attendance let the fifth file publish; the final count was five.",
+      "test": "test_four_optional_attendance_calls_delay_fifth_accounts_audio",
+      "reproduction": "Run five enabled accounts with one ready file each. Block the first four optional attendance calls at a barrier. Inspect archived rows before releasing them.",
+      "impact": "A long optional API wait can delay ready recordings for queued accounts. The older two-account regression exercises two of four slots and cannot detect this case.",
+      "correction": "Move optional attendance to a separate phase or queue with independent limits. Prioritize ready archival work across all selected accounts.",
+      "acceptance": "With more accounts than worker slots and all optional calls stalled, the remaining accounts’ media can still be discovered and archived. Completed attendance snapshots remain cached."
+    },
+    {
+      "id": "AX-01",
+      "title": "Session-expired account dialog strands sign-in outside its interaction boundary",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "templates/base.html:24",
+        "templates/accounts.html:25",
+        "static/js/app.js:26",
+        "static/js/accounts.js:19",
+        "static/js/accounts.js:43"
+      ],
+      "evidence": "The outside link was excluded from Chrome AX tree, focus remained in the modal and all fields were blank after reopening.",
+      "test": "accessibility-workflows.cjs",
+      "reproduction": "Enter a disposable Add Account draft. Deliver a normal expired-session response to Save. Inspect Chrome accessibility tree and attempt focusing the revealed recovery link; dismiss and reopen.",
+      "impact": "Keyboard and assistive-technology users cannot use the advertised recovery action while retaining the draft.",
+      "correction": "Expose an operable sign-in action in the current modal and keep the draft in memory until the user explicitly cancels or saves.",
+      "acceptance": "From Add and Edit follow the link by keyboard, reauthenticate in another tab, return and save exactly once without re-entry. Verify native AT and explicit-cancel secret clearing."
+    },
+    {
+      "id": "AX-02",
+      "title": "Unchanged log cannot recover automatically after a single failed poll",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "static/js/logs.js:15",
+        "static/js/logs.js:18",
+        "static/js/logs.js:31",
+        "app.py:733"
+      ],
+      "evidence": "Real HTTP 200 unchanged followed the interruption; error, blanked content and unavailable download remained. Manual Latest entries restored the text.",
+      "test": "accessibility-workflows.cjs",
+      "reproduction": "Load a populated fixture log, enable auto-refresh, interrupt one poll, restore the connection and keep the file unchanged through the next poll.",
+      "impact": "Operators see an ongoing outage for a healthy, quiet log until explicit refresh or file modification.",
+      "correction": "Retain stale contents or invalidate the cached file version on fetch failure, and correctly announce recovery.",
+      "acceptance": "First good poll restores usable text, download and older-page controls without manual input, lost focus or repeated announcements."
+    },
+    {
+      "id": "AX-03",
+      "title": "JSON Download export navigates away from Statistics",
+      "severity": "P3",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "templates/stats.html:22",
+        "static/js/stats.js:52",
+        "app.py:964"
+      ],
+      "evidence": "CSV generated a browser download and retained the page. JSON replaced it with an inline application/json response and no attachment header.",
+      "test": "accessibility-workflows.cjs",
+      "reproduction": "Apply a fixture account filter. Activate Download export first as CSV and then as JSON using Enter.",
+      "impact": "The operator must recover their position or save the document separately.",
+      "correction": "Make the JSON export a file download with a descriptive filename.",
+      "acceptance": "Both formats produce matching-scope downloads, and the filtered Statistics page and keyboard focus remain in place."
+    },
+    {
+      "id": "OPS-R1",
+      "title": "Rollback instructions point the old application at the wrong state directory",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "docs/remediation/ROLLBACK-GUIDE.md:5",
+        "39231d0:app.py (module initialization and __main__)",
+        "39231d0:config_manager.py (CONFIG_PATH)",
+        "39231d0:stats_manager.py (DEFAULT_DB_PATH)"
+      ],
+      "evidence": "The first legacy process saw zero accounts and zero recordings. With the matching files beside its modules, login returned HTTP 200, a synthetic encrypted credential decrypted, and the old database returned its one recording.",
+      "test": "test_legacy_code_restores_only_from_its_actual_state_location",
+      "reproduction": "Restore known pre-upgrade config and database to a private sibling state directory. Import the actual baseline code in a fresh process with this as its working directory. Repeat with a copied state beside the isolated legacy modules.",
+      "impact": "Restoring to the layout in the guide can make an intact backup appear empty. The old executable also starts its scheduler and public listener when launched normally, making a mistaken fallback particularly consequential.",
+      "correction": "Document and rehearse the exact layout expected by each old release. Give operators a verified isolated entry path with dispatch disabled and check known account and history counts before starting a listener.",
+      "acceptance": "A fresh administrator following the revised guide can authenticate against the restored old state and see the expected counts and hashes with no provider calls or unapproved writes."
+    },
+    {
+      "id": "OPS-R2",
+      "title": "A missing configuration in populated state passes the readiness check",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "config_manager.py:156",
+        "service.py:70",
+        "app.py:81"
+      ],
+      "evidence": "The command printed its success message, created an empty configuration, and reported no accounts. The existing recording history still contained one record.",
+      "test": "test_missing_config_is_reported_healthy_on_existing_state",
+      "reproduction": "Create a populated disposable state, remove only its config from its usual path while keeping a backup, and run check-config.",
+      "impact": "After a partial restore, unattended capture can stop for every account while the documented preflight reports success. The witness preserved the original file and recording history.",
+      "correction": "Distinguish explicit initialization from recovery. Detect existing ledger, database or key material without matching config, preserve the directory and supply a restore instruction.",
+      "acceptance": "An intentional fresh install can initialize. A partial restore must produce a nonzero exit and preserve the state until the intended configuration is restored."
+    },
+    {
+      "id": "OPS-R3",
+      "title": "First service start can dispatch migrated settings before staging signoff",
+      "severity": "P1",
+      "confidence": "high",
+      "classification": "confirmed synthetic behavior",
+      "affected_files": [
+        "worker_runtime.py:81",
+        "worker_runtime.py:274",
+        "service.py:32",
+        "docs/remediation/MIGRATION-GUIDE.md:10",
+        "README.md:11"
+      ],
+      "evidence": "The fresh clock created a scheduled job and attempted provider authentication before the operator had opened the dashboard, including for a legacy account awaiting a host-mode decision.",
+      "test": "test_first_service_start_dispatches_copied_enabled_accounts",
+      "reproduction": "Start the actual service clock on a disposable populated config after its local scheduled time. Use a mock provider and temporary paths. Do not issue a Start action in the dashboard.",
+      "impact": "Starting a copied installation can act on inherited paths and credentials before an administrator verifies them. The scope check comes after authentication. A populated migrated state can become active as soon as the time is due.",
+      "correction": "Provide an explicit offline restore/preflight mode or supported start-paused procedure. Make initial scheduler preference and the migration instructions agree, and surface when admission actually opens.",
+      "acceptance": "A staged copy can be opened for inspection with zero scheduler, provider, archive or attendance work until the operator explicitly enables it. Exercise a due time and an enabled copied account."
+    },
+    {
+      "id": "PRIV-01",
+      "title": "Attendance retention depends on a successful path to the job's purge step",
+      "severity": "P2",
+      "confidence": "high",
+      "classification": "confirmed by control-flow inspection; in-flight timing inferred",
+      "affected_files": [
+        "app.py:87",
+        "app.py:649",
+        "scheduler.py:99",
+        "scheduler.py:124",
+        "scheduler.py:454",
+        "scheduler.py:596",
+        "stats_manager.py:273",
+        "stats_manager.py:303"
+      ],
+      "evidence": "All purge calls are tied to startup, a shorter setting, or archival execution after storage checks. There is no independent expiry task. Attendance writes use the starting policy without rechecking at commit. The concurrent timing consequence is inferred from source.",
+      "test": "Source inspection of purge callers and worker snapshots",
+      "reproduction": "Trace the expiration paths with a continuously running service, unchanged retention, and paused scheduling or persistently unavailable archive storage. Also compare a job's cached settings with the setting used after an administrator saves a shorter period.",
+      "impact": "Expired personal data can outlive the selected retention period indefinitely while the service remains up. A job using the previous setting can repopulate data after a shorter period was applied.",
+      "correction": "Run retention maintenance independently of archive availability and scheduling. Check the effective collection and retention policy before committing a snapshot, and expose last successful cleanup.",
+      "acceptance": "Use a fake clock to cross expiry with scheduling paused and with storage unavailable. A job begun before the setting changes must preserve the current retention setting at commit. Verify the separately administered backup lifecycle."
+    }
+  ],
+  "scorecard": [
+    {
+      "category": "Recording completeness",
+      "weight": 19,
+      "baseline": 12.5,
+      "remediation": 75,
+      "credits": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "category_score": 50,
+      "controls": "Host scope, late files, page traversal, reconciliation",
+      "rationale": "Ordinary multi-host fixtures work. Individual tracks, the aging history gap and expired cursors each left a retained identity undiscovered."
+    },
+    {
+      "category": "Download integrity",
+      "weight": 16,
+      "baseline": 37.5,
+      "remediation": 87.5,
+      "credits": [
+        1,
+        0.5,
+        1,
+        0.5
+      ],
+      "category_score": 75,
+      "controls": "Streaming stage, byte/media verification, safe publication, read-back",
+      "rationale": "Exclusive local publication protected predecessors. A playable prefix earned a receipt, and late restored copies were missed."
+    },
+    {
+      "category": "Failure recovery",
+      "weight": 12,
+      "baseline": 12.5,
+      "remediation": 87.5,
+      "credits": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "category_score": 50,
+      "controls": "Transient retry, durable retry state, crash recovery, missing-media repair",
+      "rationale": "Fresh locators and post-commit recovery work. A pre-commit exit lost complete bytes, and pre-file rate limits and roster changes left work outstanding."
+    },
+    {
+      "category": "Zoom API integration",
+      "weight": 8,
+      "baseline": 50,
+      "remediation": 75,
+      "credits": [
+        1,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "category_score": 62.5,
+      "controls": "Token lifecycle, REST pages/errors, host coverage, media retrieval",
+      "rationale": "S2S/token renewal match the documented model and fixtures. Actual grants/CDNs remain open. Cursor timing and overlooked audio types can defeat ordinary retrieval."
+    },
+    {
+      "category": "Scheduling reliability",
+      "weight": 8,
+      "baseline": 37.5,
+      "remediation": 100,
+      "credits": [
+        0.5,
+        1,
+        0.5,
+        1
+      ],
+      "category_score": 75,
+      "controls": "Initial dispatch, time configuration, stop/start and health, exclusive execution",
+      "rationale": "Due work dispatches and the shared local DB excludes competing jobs. Both a start fault and a day boundary lost an occurrence."
+    },
+    {
+      "category": "Configuration reliability",
+      "weight": 6,
+      "baseline": 37.5,
+      "remediation": 87.5,
+      "credits": [
+        1,
+        1,
+        0.5,
+        0.5
+      ],
+      "category_score": 75,
+      "controls": "Atomic replacement, transaction isolation, schema/backward compatibility, recovery",
+      "rationale": "Concurrent disjoint writes and failed replacement passed. Partial-state initialization and the legacy path assumption impair recovery."
+    },
+    {
+      "category": "Security",
+      "weight": 13,
+      "baseline": 25,
+      "remediation": 62.5,
+      "credits": [
+        1,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "category_score": 62.5,
+      "controls": "Authentication/session, CSRF/rendering/transport, keys/storage, safe default deployment",
+      "rationale": "Owner enrollment and key restore work locally. Retention has an unenforced interval. Native dependencies, ACLs, encrypted backups and proxy trust need deployment evidence."
+    },
+    {
+      "category": "Accessibility",
+      "weight": 6,
+      "baseline": 25,
+      "remediation": 62.5,
+      "credits": [
+        1,
+        0.5,
+        0.5,
+        0
+      ],
+      "category_score": 50,
+      "controls": "Names/structure, keyboard/focus, status changes, human assistive-technology workflow",
+      "rationale": "Dialog and table basics work. The expired-session modal traps recovery, returning log state can be stale, and human speech was untested."
+    },
+    {
+      "category": "Operational visibility",
+      "weight": 4,
+      "baseline": 25,
+      "remediation": 100,
+      "credits": [
+        1,
+        0.5,
+        0.5,
+        1
+      ],
+      "category_score": 75,
+      "controls": "Current activity, recent counts, account outcome, durable incident history",
+      "rationale": "Exact-job progress and durable job rows work. An empty successful retry can hide a pending file and a fresh scan can coexist with a missing verified file."
+    },
+    {
+      "category": "Performance",
+      "weight": 2,
+      "baseline": 50,
+      "remediation": 75,
+      "credits": [
+        1,
+        0.5,
+        1,
+        0.5
+      ],
+      "category_score": 75,
+      "controls": "Media memory, query cost, dashboard scans, multi-account/network efficiency",
+      "rationale": "Network writes are chunked and indexed reads avoid directory walks. Oversized streams consume disk and optional attendance can block queued media. Target-scale evidence remains open."
+    },
+    {
+      "category": "Maintainability",
+      "weight": 2,
+      "baseline": 50,
+      "remediation": 87.5,
+      "credits": [
+        1,
+        1,
+        1,
+        0.5
+      ],
+      "category_score": 87.5,
+      "controls": "Module boundaries, config/API separation, worker testability, repeatable deployment",
+      "rationale": "Distinct layers and injectable clocks/clients support independent tests. Native-library qualification and artifact hashes still need to be specified."
+    },
+    {
+      "category": "Automated test coverage",
+      "weight": 2,
+      "baseline": 0,
+      "remediation": 87.5,
+      "credits": [
+        1,
+        1,
+        0.5,
+        0.5
+      ],
+      "category_score": 75,
+      "controls": "Unit, integration, failure simulation, CI",
+      "rationale": "95 tests and browser checks ran. Named crash hooks and two-account tests missed important production boundaries. Six remote matrix cells were unobserved."
+    },
+    {
+      "category": "Deployment reliability",
+      "weight": 2,
+      "baseline": 25,
+      "remediation": 75,
+      "credits": [
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "category_score": 50,
+      "controls": "Supervisor, environment/install, web/worker ownership, graceful recovery",
+      "rationale": "Windows loopback startup and clean install passed. First boot may start work immediately. Legacy restore paths, patched native binaries and target supervisor recovery need qualification."
+    }
+  ]
+}

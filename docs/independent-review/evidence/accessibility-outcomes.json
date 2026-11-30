@@ -1,0 +1,44 @@
+{
+  "subject": "0067367c464cdb16479fdc059df1d424e613fe3e",
+  "evidence": "docs/independent-review/evidence/accessibility-review.md",
+  "test": "docs/independent-review/evidence/accessibility-workflows.cjs",
+  "originals": [
+    {"id":"UI-01","outcome":"pending_external","basis":"Persistent live result and details verified in Chrome. Original acceptance requires actual speech in native assistive technology."},
+    {"id":"UI-02","outcome":"resolved_local","basis":"Polling, stale/recovery and exact-job selection work in their browser fixtures. Additional 61-minute browser-clock jump preserved job identity."},
+    {"id":"UI-03","outcome":"resolved_local","basis":"Mixed checkbox state, single selected ID submitted, and disabled/empty/unknown selections rejected by route."},
+    {"id":"UI-04","outcome":"resolved_local","basis":"Edit then Add resets secret requirement. All currently invalid fields reference messages, and focus moves to the first."},
+    {"id":"UI-05","outcome":"resolved_local","basis":"Native names reflect visible labels. Both toggles state the section and action and expose the controlled region and expanded state."},
+    {"id":"UI-06","outcome":"resolved_local","basis":"Applied account/date scopes, inclusive final day, and matching monthly JSON/CSV rollup. Separate JSON file delivery defect AX-03."},
+    {"id":"UI-07","outcome":"resolved_local","basis":"Escape/Cancel return to opener and real fixture deletion transfers keyboard focus to an adjacent surviving edit action."},
+    {"id":"UI-09","outcome":"resolved_local","basis":"Original contrast targets corrected by styles and rendered scans. Three different modal nodes still need manual contrast checks."}
+  ],
+  "findings": [
+    {
+      "id":"AX-01","title":"Session-expired account dialog strands sign-in outside its interaction boundary",
+      "severity":"P2","confidence":"high","classification":"confirmed","source":["templates/base.html:24","templates/accounts.html:25","static/js/app.js:26","static/js/accounts.js:19","static/js/accounts.js:43"],
+      "reproduction":"Enter a disposable Add Account draft. Deliver a normal expired-session response to Save. Inspect Chrome accessibility tree and attempt focusing the revealed recovery link; dismiss and reopen.",
+      "observation":"The outside link was excluded from Chrome AX tree, focus remained in the modal and all fields were blank after reopening.",
+      "impact":"Keyboard and assistive-technology users cannot use the advertised recovery action while retaining the draft.",
+      "correction":"Expose an operable sign-in action in the current modal and keep the draft in memory until the user explicitly cancels or saves.",
+      "acceptance":"From Add and Edit follow the link by keyboard, reauthenticate in another tab, return and save exactly once without re-entry. Verify native AT and explicit-cancel secret clearing."
+    },
+    {
+      "id":"AX-02","title":"Unchanged log cannot recover automatically after a single failed poll",
+      "severity":"P2","confidence":"high","classification":"confirmed","source":["static/js/logs.js:15","static/js/logs.js:18","static/js/logs.js:31","app.py:733"],
+      "reproduction":"Load a populated fixture log, enable auto-refresh, interrupt one poll, restore the connection and keep the file unchanged through the next poll.",
+      "observation":"Real HTTP 200 unchanged followed the interruption; error, blanked content and unavailable download remained. Manual Latest entries restored the text.",
+      "impact":"Operators see an ongoing outage for a healthy, quiet log until explicit refresh or file modification.",
+      "correction":"Retain stale contents or invalidate the cached file version on fetch failure, and correctly announce recovery.",
+      "acceptance":"First good poll restores usable text, download and older-page controls without manual input, lost focus or repeated announcements."
+    },
+    {
+      "id":"AX-03","title":"JSON Download export navigates away from Statistics",
+      "severity":"P3","confidence":"high","classification":"confirmed","source":["templates/stats.html:22","static/js/stats.js:52","app.py:964"],
+      "reproduction":"Apply a fixture account filter. Activate Download export first as CSV and then as JSON using Enter.",
+      "observation":"CSV generated a browser download and retained the page. JSON replaced it with an inline application/json response and no attachment header.",
+      "impact":"The operator must recover their position or save the document separately.",
+      "correction":"Make the JSON export a file download with a descriptive filename.",
+      "acceptance":"Both formats produce matching-scope downloads, and the filtered Statistics page and keyboard focus remain in place."
+    }
+  ]
+}
