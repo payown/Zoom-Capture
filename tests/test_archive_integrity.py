@@ -23,15 +23,18 @@ def capture(store, root, file_id, expected, write):
                          date(2026, 1, 2), "Synthetic", expected, write)
 
 
-def crash(work, boundary):
+def crash(work, boundary, *, offline=False):
     audio = work / "reference.m4a"
     store = ArchiveStore(work / "ledger.db")
     def stop(phase):
         if phase == boundary:
             os._exit(41)
     store._boundary = stop
-    capture(store, work / "archive", "candidate", audio.stat().st_size,
-            lambda path: path.write_bytes(audio.read_bytes()))
+    def download(path):
+        if offline:
+            raise AssertionError("The fixture source has been removed.")
+        path.write_bytes(audio.read_bytes())
+    capture(store, work / "archive", "candidate", None if offline else audio.stat().st_size, download)
 
 
 class IntegrityTests(unittest.TestCase):
@@ -92,9 +95,12 @@ class IntegrityTests(unittest.TestCase):
         for phase in ("transfer_complete", "synced", "decoded", "hashed", "before_validation_commit",
                       "before_validation_commit", "validated", "published", "verified", "verified",
                       "before_cleanup", "stage_released", "stage_released", "cleanup_committed"):
-            result = subprocess.run([sys.executable, "-I", "-B", __file__, "crash",
+            first_transfer = phase == "transfer_complete"
+            result = subprocess.run([sys.executable, "-I", "-B", __file__, "crash" if first_transfer else "offline",
                                      str(self.work), phase], timeout=30)
             self.assertEqual(result.returncode, 41, phase)
+            if first_transfer:
+                (self.work / "reference.m4a").unlink()
             self.assertEqual(checksum(old), old_hash)
         self.store = ArchiveStore(self.db)
         self.assertEqual(self.store.recover_archive(self.root)["total_files"], 2)
@@ -130,6 +136,16 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(states, {"old": "verified", "candidate": "verified"})
         self.assertEqual(checksum(prior), checksum(target / prior.relative_to(self.root)))
         self.assertFalse(list(target.rglob("*.part")))
+
+    def test_last_local_write_error_recovers_without_provider(self):
+        def interrupted_close(stage):
+            stage.write_bytes(self.data)
+            raise OSError("Fixture failure after local write")
+        with self.assertRaises(OSError):
+            capture(self.store, self.root, "last-write", len(self.data), interrupted_close)
+        self.assertEqual(self.store.recover_archive(self.root)["total_files"], 1)
+        _, path = capture(self.store, self.root, "last-write", len(self.data), self.offline)
+        self.assertEqual(path.read_bytes(), self.data)
 
     def test_scan_reports_removed_changed_and_orphaned_files(self):
         _, a = capture(self.store, self.root, "moved", len(self.data), lambda p: p.write_bytes(self.data))
@@ -254,6 +270,22 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(first.read_bytes(), self.data)
         self.assertTrue(first.samefile(second))
 
+    def test_replaced_attempt_directory_keeps_its_unowned_link(self):
+        _, published = capture(self.store, self.root, "one", len(self.data), lambda p: p.write_bytes(self.data))
+        key = self.store._identity_key(("account", "host", "meeting", "one"))
+        name = ".zc-" + key[:20] + "-" + "1" * 32
+        private = published.parent / name / (name + ".part")
+        private.parent.mkdir()
+        try:
+            os.link(published, private)
+        except PermissionError:
+            self.skipTest("Fixture volume denies hard links")
+        self.store._update(self.root, key, stage=str(private.relative_to(self.root)),
+                           stage_inode=str(published.stat().st_ino), stage_directory="different directory")
+        self.assertEqual(self.store.recover_archive(self.root)["total_files"], 0)
+        self.assertTrue(private.samefile(published))
+        self.assertEqual(private.read_bytes(), self.data)
+
     def test_case_alias_cannot_verify_a_second_physical_owner(self):
         _, first = capture(self.store, self.root, "case-one", len(self.data), lambda p: p.write_bytes(self.data))
         capture(self.store, self.root, "case-two", len(self.data), lambda p: p.write_bytes(self.data))
@@ -277,7 +309,7 @@ class IntegrityTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "crash":
-        crash(Path(sys.argv[2]), sys.argv[3])
+    if len(sys.argv) == 4 and sys.argv[1] in ("crash", "offline"):
+        crash(Path(sys.argv[2]), sys.argv[3], offline=sys.argv[1] == "offline")
     else:
         unittest.main()

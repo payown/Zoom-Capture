@@ -36,7 +36,7 @@ Keep the binding files with the archive. A separate state backup at a new path m
 
 ## Local execution and remaining acceptance
 
-The regression suite uses generated audio, disposable directories and fresh child processes. Fourteen real process exits interrupt one identity from transfer completion through private-file cleanup, including repeated exits at pre-validation, verification and stage release. A real SQLite trigger aborts the validated write in a separate case. The recovered file's bytes match its original and the previously verified file retains its digest. Earlier boundary tests cover an interrupted mid-stream write, competing processes and disk publication failure. Additional cases exercise late restore, a copied validated stage, orphan retention, hard links, case aliases, concurrent state and a torn initial ownership binding.
+The regression suite uses generated audio, disposable directories and fresh child processes. Fourteen real process exits interrupt one identity from transfer completion through private-file cleanup, including repeated exits at pre-validation, verification and stage release. The test removes the synthetic source after the first exit. Every subsequent process uses the persisted size and rejects any attempted download. A real SQLite trigger aborts the validated write in a separate case. The recovered file's bytes match its original and the previously verified file retains its digest. Earlier boundary tests cover an interrupted mid-stream write, competing processes and disk publication failure. Additional cases exercise a writer-close error after the final bytes, late restore, a copied validated stage, orphan retention, hard links, case aliases, concurrent state and a torn initial ownership binding.
 
 From the repository root the checks run with the following commands. The qualified Windows environment uses CPython 3.13.18, SQLite 3.54.1 and FFmpeg 9.1. Compatibility fixtures also ran with CPython 3.13.3, SQLite 3.49.1 and FFmpeg 7.1.1. The older stack was used only for offline characterization.
 
@@ -45,7 +45,9 @@ python -B -m unittest discover -s tests -p "test_archive*.py"
 python -B -m unittest discover -s tests -p "test_inventory_view.py"
 python -B -m unittest discover -s tests -p "test_discovery_round2.py"
 python -B -m unittest discover -s tests -p "test_backup_witness.py"
-python -I -B tests/test_archive_integrity.py IntegrityTests.test_hardlinked_restored_names_do_not_become_verified -v
+python -I -B tests/test_archive_integrity.py IntegrityTests.test_hardlinked_restored_names_do_not_become_verified IntegrityTests.test_replaced_attempt_directory_keeps_its_unowned_link -v
 ```
+
+Each Windows stack selected 44 archive regressions on the final storage implementation. The qualified stack completed in 34.554 seconds and the compatibility stack completed in 36.444 seconds. Each passed all 42 cases that the restricted temp directory permitted. The two real hard-link tests passed separately on the qualified Windows filesystem in 1.264 seconds, covering both a shared restored recording and a link inside a replaced private attempt directory. The two archive-page tests passed on the qualified stack. The independent backup command witness also passed, including refusal to seal a state copy changed during copying. Discovery and full-suite totals are recorded in [Testing results](TEST-RESULTS.md).
 
 The Windows process-exit tests exercise application recovery after a process exit. The OS does not expose POSIX directory fsync through this implementation. Real power loss, service-account storage permissions, target filesystem mount continuity, native service restarts, full-capacity behavior and lifecycle of private candidates require staging on the proposed storage. Test no-replace rename/link behavior, physical identity stability and state/archive recovery under the actual backup tooling. See [Recording integrity](RECORDING-INTEGRITY.md) and [Testing results](TEST-RESULTS.md).

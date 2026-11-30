@@ -195,13 +195,19 @@ class ArchiveStore:
             directory.rmdir()
             sync_directory(directory.parent)
 
+    def _owned_publication_link(self, stage, row, dest):
+        return bool(os.name == "posix" and stage and stage.is_file() and stage.samefile(dest)
+                    and row["stage_inode"] == str(dest.stat().st_ino)
+                    and (not row["stage_directory"]
+                         or row["stage_directory"] == self._directory_id(stage.parent)))
+
     def _clear_committed_stage(self, root, row, dest):
         stage = self._stage(root, row)
         if stage is None:
             return
         self._boundary("before_cleanup")
         if stage.is_file():
-            if not stage.samefile(dest):
+            if not self._owned_publication_link(stage, row, dest):
                 # A restored or replaced candidate may have independent value.
                 with self._db() as conn:
                     conn.execute("INSERT OR REPLACE INTO archive_candidates VALUES(?,?,?,?)",
@@ -222,7 +228,7 @@ class ArchiveStore:
             raise FileValidationError("A positive provider file size is required for verified status.")
         stage = self._stage(root, row)
         info = dest.stat()
-        linked_stage = bool(stage and stage.is_file() and stage.samefile(dest))
+        linked_stage = self._owned_publication_link(stage, row, dest)
         if info.st_nlink != (2 if linked_stage else 1):
             self._update(root, row["object_key"], status="retry", retry_at=0,
                          error="Shared physical file. Restore independent copies for each recording.")
@@ -337,7 +343,8 @@ class ArchiveStore:
         self._boundary("decoded")
         digest = checksum(stage)
         self._boundary("hashed")
-        fields = dict(size=size, sha256=digest, stage_inode=str(stage.stat().st_ino))
+        fields = dict(size=size, sha256=digest, stage_inode=str(stage.stat().st_ino),
+                      stage_directory=self._directory_id(stage.parent))
         if not row["expected_size"]:
             self._update(root, row["object_key"], status="unverified", retry_at=time.time() + 900,
                          error="Private audio retained. Refresh Zoom file details to confirm its byte count.", **fields)
@@ -512,10 +519,15 @@ class ArchiveStore:
                 self._boundary("writing")
                 download(stage)
             except Exception as exc:
-                self._retire_candidate(root, self._row(root, key), type(exc).__name__,
-                                       owner=not isinstance(exc, FileExistsError))
+                # A local writer can fail on its final flush after all bytes reached
+                # the file. Keep the owned slot so a restart can sync and revalidate.
+                local_failure = isinstance(exc, OSError) and not isinstance(exc, FileExistsError)
+                if not (local_failure and expected_size and stage.is_file()
+                        and stage.stat().st_size == expected_size):
+                    self._retire_candidate(root, self._row(root, key), type(exc).__name__,
+                                           owner=not isinstance(exc, FileExistsError))
                 delay = max(60, getattr(exc, "retry_after", 0))
-                self._update(root, key, retry_at=time.time() + delay)
+                self._update(root, key, retry_at=time.time() + delay, error=type(exc).__name__)
                 raise
             self._boundary("transfer_complete")
             final = self._validate_private(root, self._row(root, key))
