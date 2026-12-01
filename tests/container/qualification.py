@@ -162,6 +162,7 @@ def exercise(work):
     try:
         command("docker", "compose", "-f", "compose.yaml", "up", "-d", "--no-build", "--wait")
         verify_confinement()
+        print(command("bash", "tests/container/private_ingress.sh").stdout.strip())
         command("docker", "compose", "-f", "compose.yaml", "exec", "-T", SERVICE,
                 "python", "container_runtime.py", "health")
         up()

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Dashboard Setup · Zoom Capture{% endblock %}
 {% block content %}<section class="panel narrow"><h1>Dashboard Setup</h1>
-<p>Create the dashboard administrator password. On the service computer, run <code>python service.py --state-dir &lt;private-directory&gt; setup-code</code> under the service account.</p>
+<p>Create the dashboard administrator password. On the service computer, run <code>python service.py --state-dir &lt;private-directory&gt; setup-code</code> under the service account. Enter the code within 15 minutes.</p>
 <form id="authForm" action="/api/setup" method="post"><label class="field" for="setupCode">Owner setup code
 <input id="setupCode" name="setup_code" autocomplete="one-time-code" required></label>
 <label class="field" for="password">New dashboard password (12 characters or more)

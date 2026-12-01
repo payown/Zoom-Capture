@@ -4,7 +4,7 @@ The Docker host administrator controls the installation. Access to the Docker da
 
 ## Dashboard and credentials
 
-Enroll through the loopback-published service over SSH. The random setup code is available to the local service owner through `python service.py setup-code`. The command refuses to issue a code once the owner is enrolled. Use a private interactive terminal and password manager. Treat terminal scrollback containing an enrollment code as private.
+Enroll through the loopback-published service over SSH. The random setup code is available to the local service owner through `python service.py setup-code`. Codes expire after 15 minutes. The command refuses to issue a code once the owner is enrolled. Use a private interactive terminal and password manager. Treat terminal scrollback containing an enrollment code as private.
 
 Waitress serves one application process. Flask checks authentication and CSRF on state-changing requests, uses a salted password verifier, and expires signed-in sessions after 12 hours. HTTPS sessions use Secure, HttpOnly and SameSite=Strict cookies. Plain HTTP is limited to a loopback host name and loopback or explicitly configured tunnel peer. Configure one exact proxy IP and allowed hostnames before offering HTTPS to remote clients. Discard inbound client-supplied forwarding information at the reverse proxy. Keep direct access to the backend restricted. [Remote access](REMOTE-ACCESS.md)
 
@@ -38,6 +38,6 @@ Use your authorized SSH login to the Docker host. An operator with host-level co
    docker compose --env-file deployment.env up -d --no-build --wait
    ```
 
-4. Sign in with the new passphrase and inventory the account and archive state. Previous web sessions require fresh sign-in. Take a new protected backup after the change. Older snapshots contain their previous password verifier, so repeat recovery on a stopped restored installation if necessary.
+4. Sign in with the new passphrase and inventory the account and archive state. Previous web sessions require fresh sign-in. Take a new protected backup after the change. Older snapshots contain their previous password verifier, so repeat recovery on a stopped restored installation before reopening access.
 
-A lost signing or encryption key, missing database or failed installation-identity check requires the matching protected backup. A password reset changes only the owner verifier. [Backup and restore](BACKUP-AND-RESTORE.md)
+A lost signing or encryption key, missing database or failed installation-identity check requires the matching protected backup. A password reset replaces the owner verifier and revokes all dashboard sessions. [Backup and restore](BACKUP-AND-RESTORE.md)

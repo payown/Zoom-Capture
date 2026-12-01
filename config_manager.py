@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
@@ -214,7 +215,7 @@ class ConfigManager:
                 raise ConfigError("Configuration must be an object.")
             config = defaults | raw
             _validate(config)
-            self._check_mounted_paths(config)
+            self.check_mounted_paths(config)
         except (ValueError, UnicodeError) as exc:
             raise ConfigError(
                 "Configuration is invalid. Repair it or restore a protected backup. "
@@ -222,14 +223,14 @@ class ConfigManager:
             ) from None
         return config
 
-    def _check_mounted_paths(self, config):
+    def check_mounted_paths(self, config):
         for field, path in self._mounted_paths.items():
-            if config[field] != path:
+            if field in config and config[field] != path:
                 raise ConfigError(f"In Docker, {field} must be {path}. Configure its host directory in Compose.")
 
     def _write(self, config):
         _validate(config)
-        self._check_mounted_paths(config)
+        self.check_mounted_paths(config)
         fd, name = tempfile.mkstemp(dir=self._config_path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -517,6 +518,25 @@ class ConfigManager:
 
     def get_auth(self):
         return self.load().get("auth", {})
+
+    def register_session(self, verifier, session_digest, expires):
+        with self._lock:
+            config = self._read()
+            auth = config["auth"]
+            if auth["password_hash"] != verifier:
+                return False
+            now = time.time()
+            sessions = {key: end for key, end in auth.get("sessions", {}).items() if end > now}
+            sessions[session_digest] = expires
+            auth["sessions"] = sessions
+            self._write(config)
+            return True
+
+    def revoke_session(self, session_digest):
+        with self._lock:
+            config = self._read()
+            if config.get("auth", {}).get("sessions", {}).pop(session_digest, None) is not None:
+                self._write(config)
 
     def set_auth(self, salt, password_hash):
         """Import a legacy verifier without racing other configuration edits."""

@@ -25,8 +25,8 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(plist["UserName"])
         self.assertIn("/opt/zoom-capture/service.py", plist["ProgramArguments"])
 
-    def test_key_provisioning_and_owner_command_are_stable(self):
-        from runtime_secrets import signing_key
+    def test_key_provisioning_and_owner_command(self):
+        from runtime_secrets import signing_key, valid_bootstrap_token
         from service import main
 
         with TemporaryDirectory() as temp, patch.dict(os.environ, {}, clear=True):
@@ -40,7 +40,8 @@ class ServiceTests(unittest.TestCase):
                 main(["--state-dir", temp, "setup-code"])
             codes = output.getvalue().splitlines()
             self.assertEqual(len(codes), 2)
-            self.assertEqual(codes[0], codes[1])
+            self.assertNotEqual(codes[0], codes[1])
+            self.assertTrue(all(valid_bootstrap_token(root, code) for code in codes))
             self.assertFalse((root / "config.json").exists())
             self.assertNotEqual(codes[0], first)
             for placeholder in (

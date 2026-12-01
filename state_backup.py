@@ -17,6 +17,7 @@ OPTIONAL_FILES = (
     ".zoom-capture-secrets/credentials.key",
     ".zoom-capture-secrets/session.key",
     ".zoom-capture-secrets/setup.key",
+    ".zoom-capture-secrets/enrollment.key",
 )
 
 

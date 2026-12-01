@@ -102,7 +102,12 @@ jobs:
         run: python3 tests/container/check_dispositions.py evidence/vulnerabilities.json docs/docker/VULNERABILITY-DISPOSITIONS.md
       - name: Test real Compose lifecycle, offline recovery and restoration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python3 tests/container/qualification.py
+        run: |
+          if ! test -x /usr/sbin/sshd || ! command -v nc >/dev/null || ! command -v ping >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get install --no-install-recommends -y openssh-server netcat-openbsd iputils-ping
+          fi
+          python3 tests/container/qualification.py
       - name: Exhaust and recover an isolated archive filesystem
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

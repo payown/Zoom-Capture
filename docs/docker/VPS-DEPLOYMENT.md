@@ -4,7 +4,7 @@ Use a supported 64-bit Linux VPS with rootful Docker, a local persistent filesys
 
 ## Install Docker on a fresh Debian 13 host
 
-The commands below target a new Debian 13 AMD64 or ARM64 host. For 64-bit Raspberry Pi OS based on Debian 13, first confirm the Debian suite and architecture. Use the corresponding vendor instructions for Ubuntu or another supported host. Update the OS, apply kernel updates and reboot when required. Use a currently supported Docker Engine at least 28.0.0 and the maintained Compose plugin. Record the installed versions. [Docker's Debian installation guide](https://docs.docker.com/engine/install/debian/) · [Loopback publishing behavior](https://docs.docker.com/engine/network/port-publishing/)
+The commands below target a new Debian 13 AMD64 or ARM64 host. Use the corresponding vendor instructions for Ubuntu or another supported host. Update the OS, apply kernel updates and reboot when required. Use a currently supported Docker Engine at least 28.0.0 and the maintained Compose plugin. Record the installed versions. [Docker's Debian installation guide](https://docs.docker.com/engine/install/debian/) · [Loopback publishing behavior](https://docs.docker.com/engine/network/port-publishing/)
 
 ```sh
 sudo apt-get update
@@ -48,3 +48,18 @@ df -i /srv/zoom-capture
 For the default port, `zc port` must report **127.0.0.1:5000**. Check Docker's published binding even when no userland proxy appears in `ss`. From an independent network with routes to the VPS, try `nc -4 -vz -w 5 "$VPS_IPV4" 5000` and, for each assigned public IPv6 address, `nc -6 -vz -w 5 "$VPS_IPV6" 5000`. Each connection must fail. Verify the SSH tunnel works from the administrator's computer. If a public connection succeeds, stop the service, correct routing/publishing and repeat. Record whether the VPS has globally routed IPv6.
 
 Enable disk and inode alerts with enough lead time for a provider outage. Monitor OOM kills, disk latency and free space under competing VPS workloads. Perform a supervised reboot and a cold restore on separate storage. Confirm the same mounts, service identity, healthy paused dashboard, usable owner login and intact recordings. Review OS security updates regularly and schedule reboots around recording jobs. Update the application by qualifying a replacement immutable image and rehearsing rollback. [Update procedure](SECURITY-MAINTENANCE.md) · [Production gates](RELEASE-BLOCKERS.md)
+
+## Signed-out acceptance before connecting providers
+
+After enrolling, run these from the administrator's workstation through the SSH forward. Keep the browser signed in for the separate positive check. Curl starts without the browser's cookie. Expected status codes, in order, are 401, 401, 401, 302 with a local `/login` location, and 404. Check for `Cache-Control: no-store`. Use only synthetic data for this rehearsal.
+
+```sh
+BASE=http://127.0.0.1:5500
+curl --noproxy '*' -sSI "$BASE/api/stats/export"
+curl --noproxy '*' -sS -D - -o /dev/null -H 'Range: bytes=0-7' "$BASE/api/logs/20250115/download"
+curl --noproxy '*' -sSI "$BASE/api/dropbox/status"
+curl --noproxy '*' -sSI "$BASE/archive"
+curl --noproxy '*' -sSI "$BASE/data/archive/private-recording.m4a"
+```
+
+In the owner browser, open Archive and Statistics, export a synthetic report, then log out. Open the saved export URL again and verify access is denied. If installing a public HTTPS proxy, repeat these same cookie-free checks from a separate network against the real HTTPS origin and verify its certificate, security headers and cache behavior. Repeat the public TCP checks above even with a proxy. Keep file-serving aliases, directory indexes and access to data or backup mounts out of the proxy configuration. [All 48 routes and Dropbox privacy checks](RECORDING-CONFIDENTIALITY.md)

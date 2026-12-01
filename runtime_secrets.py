@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 from filelock import FileLock
+from itsdangerous import BadSignature, TimestampSigner
 from file_manager import sync_directory
 
 
@@ -42,7 +43,7 @@ def _private_secret(state_dir, name, generate):
             finally:
                 stage.unlink(missing_ok=True)
         else:
-            if not stat.S_ISREG(info.st_mode) or (
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (
                 os.name == "posix"
                 and (info.st_mode & 0o077 or info.st_uid != os.geteuid())
             ):
@@ -79,8 +80,29 @@ def signing_key(state_dir):
     return value
 
 
+ENROLLMENT_SECONDS = 15 * 60
+
+
+def _enrollment_signer(state_dir):
+    # The legacy setup.key was itself a bearer credential. Never use it for signing.
+    key = _private_secret(state_dir, "enrollment.key", lambda: secrets.token_hex(32))
+    return TimestampSigner(key, salt="zoom-capture-owner-enrollment")
+
+
 def bootstrap_token(state_dir):
-    return _private_secret(state_dir, "setup.key", lambda: secrets.token_urlsafe(32))
+    return _enrollment_signer(state_dir).sign(secrets.token_urlsafe(18)).decode("ascii")
+
+
+def valid_bootstrap_token(state_dir, code):
+    if not isinstance(code, str) or not code.isascii() or not 1 <= len(code) <= 256:
+        return False
+    if not (Path(state_dir) / ".zoom-capture-secrets" / "enrollment.key").is_file():
+        return False
+    try:
+        _enrollment_signer(state_dir).unsign(code, max_age=ENROLLMENT_SECONDS)
+    except BadSignature:
+        return False
+    return True
 
 
 def encryption_key(state_dir):

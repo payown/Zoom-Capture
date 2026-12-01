@@ -44,7 +44,8 @@ def check_private_state(directory):
             raise ContainerError("The secrets directory must be service-owned and mode 0700.")
     private = (".env", "config.json", "zoom_capture.db", "zoom_capture.db-wal", "zoom_capture.db-shm",
                "zoom_capture.db-journal", ".zoom-capture-secrets/credentials.key",
-               ".zoom-capture-secrets/session.key", ".zoom-capture-secrets/setup.key")
+               ".zoom-capture-secrets/session.key", ".zoom-capture-secrets/setup.key",
+               ".zoom-capture-secrets/enrollment.key")
     for name in private:
         try:
             info = (directory / name).lstat()

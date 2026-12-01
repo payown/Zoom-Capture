@@ -36,6 +36,8 @@ A complete snapshot covers state, archive and logs together, including hidden ke
    sudo sh docker/prepare-storage.sh "$ZOOM_CAPTURE_DATA_ROOT"
    zc run --rm --no-deps -v "$BK:/backup:ro" --entrypoint python zoom-capture docker_snapshot.py verify "/backup/$SNAP" --digest "$DIGEST"
    zc run --rm --no-deps -v "$BK:/backup:ro" --entrypoint python zoom-capture docker_snapshot.py restore "/backup/$SNAP" --digest "$DIGEST"
+   # On an enrolled installation, revoke all sessions captured by the snapshot before startup.
+   zc run --rm --no-deps zoom-capture reset-owner-password
    zc up -d --no-build --wait
    zc exec -T zoom-capture python service.py check-config
    zc exec -T zoom-capture python service.py migration-report
@@ -43,5 +45,5 @@ A complete snapshot covers state, archive and logs together, including hidden ke
    ```
 
 3. Restore checks the complete copy, preserves hard-link relationships, translates witnessed archive identities to the fresh disk and places historical unconfirmed Dropbox uploads on hold. An incomplete restore leaves a startup blocker in the destination. Repeat into new empty storage after investigating. Leave the original backup sealed.
-4. Sign in with the restored owner passphrase. Compare settings, accounts, job history, local verified counts, individual sample hashes, private candidates, Dropbox receipts and queued work to your retained inventory. Previously moved remote recordings require review by stable file ID. Follow [Dropbox recovery](DROPBOX-RECOVERY.md) before releasing any uncertain upload.
+4. For an enrolled installation, sign in with the new recovery passphrase. For an unclaimed installation, omit the reset command and enroll through the private tunnel. Compare settings, accounts, job history, local verified counts, individual sample hashes, private candidates, Dropbox receipts and queued work to your retained inventory. Previously moved remote recordings require review by stable file ID. Follow [Dropbox recovery](DROPBOX-RECOVERY.md) before releasing any uncertain upload.
 5. For an actual cutover, record the new root and paused mode in the intended deployment environment file before closing the shell. A drill copy may contain fully usable credentials. Keep it offline, stop it when finished and handle it under the backup retention policy. Approve resuming live work separately.

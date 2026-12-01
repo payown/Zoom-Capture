@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import tempfile
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,11 +35,11 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from config_manager import AccountNameConflict, ConfigError, ConfigManager, CONFIG_PATH
 from file_manager import is_alias
-from log_storage import open_log_file
+from log_storage import check_log_entry, log_directory, open_log_file
 from scheduler import SchedulerService
 from stats_manager import StatsManager, DEFAULT_DB_PATH
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
-from runtime_secrets import bootstrap_token, signing_key
+from runtime_secrets import signing_key, valid_bootstrap_token
 from dropbox_dashboard import dropbox_web
 
 web = Blueprint("web", __name__)
@@ -56,6 +57,10 @@ config_manager = LocalProxy(lambda: current_app.extensions["config_manager"])
 stats_manager = LocalProxy(lambda: current_app.extensions["stats_manager"])
 scheduler_service = LocalProxy(lambda: current_app.extensions["scheduler_service"])
 LOG_PAGE_SIZE = 64 * 1024
+PUBLIC_ASSETS = frozenset({
+    "css/style.css", "js/accounts.js", "js/app.js", "js/auth.js", "js/dropbox.js",
+    "js/jobs.js", "js/logs.js", "js/settings.js", "js/stats.js",
+})
 
 
 class TransportSessionInterface(SecureCookieSessionInterface):
@@ -143,11 +148,20 @@ def inject_csrf_token():
     return {"csrf_token": _token()}
 
 
+def _session_digest():
+    return hashlib.sha256(session.get("login_id", "").encode()).hexdigest()
+
+
 def _signin(password_hash):
     session.clear()
     session.permanent = True
-    session["auth_version"] = hashlib.sha256(password_hash.encode()).hexdigest()
+    session["login_id"] = secrets.token_hex(32)
+    expires = int(time.time() + current_app.permanent_session_lifetime.total_seconds())
+    if not config_manager.register_session(password_hash, _session_digest(), expires):
+        session.clear()
+        return jsonify(error="Sign in again."), 401
     _token()
+    return jsonify(success=True)
 
 
 @web.before_app_request
@@ -166,6 +180,15 @@ def protect_request():
     ):
         return jsonify(error="Remote dashboard access requires HTTPS."), 403
     if request.endpoint == "static":
+        name = request.view_args["filename"]
+        if name not in PUBLIC_ASSETS:
+            abort(404)
+        asset = Path(current_app.static_folder) / name
+        try:
+            log_directory(asset.parent)
+            check_log_entry(asset)
+        except OSError:
+            abort(404)
         return
     auth = config_manager.get_auth()
     digest = auth.get("password_hash", "")
@@ -176,9 +199,7 @@ def protect_request():
         "web.api_setup",
         "web.csrf_token",
     }
-    authenticated = digest and secrets.compare_digest(
-        session.get("auth_version", ""), hashlib.sha256(digest.encode()).hexdigest()
-    )
+    authenticated = digest and auth.get("sessions", {}).get(_session_digest(), 0) > time.time()
     if request.endpoint not in public and request.endpoint and not authenticated:
         if request.path.startswith("/api/"):
             return jsonify(
@@ -261,8 +282,7 @@ def api_login():
         valid = check_password_hash(verifier, password)
     if not valid:
         return jsonify(error="Invalid password."), 401
-    _signin(verifier)
-    return jsonify(success=True)
+    return _signin(verifier)
 
 
 @web.get("/setup")
@@ -279,12 +299,7 @@ def api_setup():
         return jsonify(error="Password already configured."), 409
     data = request.get_json(silent=True) or {}
     code = data.get("setup_code", "")
-    expected = bootstrap_token(current_app.config["STATE_DIR"])
-    if (
-        not isinstance(code, str)
-        or not code.isascii()
-        or not secrets.compare_digest(expected, code)
-    ):
+    if not valid_bootstrap_token(current_app.config["STATE_DIR"], code):
         return jsonify(error="Enter the setup code from the service computer."), 403
     password = data.get("password")
     if not isinstance(password, str) or not 12 <= len(password) <= 1024:
@@ -292,12 +307,12 @@ def api_setup():
     verifier = generate_password_hash(password)
     if not config_manager.initialize_auth(verifier):
         return jsonify(error="Another administrator has already completed setup."), 409
-    _signin(verifier)
-    return jsonify(success=True)
+    return _signin(verifier)
 
 
 @web.post("/logout")
 def logout():
+    config_manager.revoke_session(_session_digest())
     session.clear()
     return redirect(url_for("web.login_page"))
 
@@ -726,6 +741,8 @@ def api_test_paths():
 
     errors = []
     tested = False
+    config_manager.check_mounted_paths({key: data[key] for key in ("base_archive_path", "log_path")
+                                       if data.get(key)})
     for key in ("base_archive_path", "log_path"):
         value = data.get(key, "")
         if not isinstance(value, str):

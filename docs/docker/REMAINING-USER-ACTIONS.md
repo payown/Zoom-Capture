@@ -1,6 +1,6 @@
 # Actions requiring the administrator
 
-Start with the [physical Pi rehearsal](RASPBERRY-PI-STAGING.md) and the [paused installation commands](QUICK-START.md). Keep live provider credentials out of the first installation. Use the [RackNerd host checklist](VPS-DEPLOYMENT.md) before moving any protected state to a VPS.
+Start on the [RackNerd staging VPS](VPS-DEPLOYMENT.md) with the [paused installation commands](QUICK-START.md), empty provider settings and synthetic recordings. Verify [recording confidentiality](RECORDING-CONFIDENTIALITY.md) before introducing live grants.
 
 1. Designate the isolated staging host, its architecture, dedicated local storage, an encrypted independent backup destination, retention and key custodians. Authorize the installation and choose SSH forwarding or the site's existing TLS endpoint.
 2. Verify SSH, firewall, Docker access, service ownership, backup access and the intended remote proxy from the real host and a separate client. Rehearse backup restoration on separate storage, a host reboot, mount unavailability and recovery. Confirm the administrator can access a private terminal for enrollment and recovery.

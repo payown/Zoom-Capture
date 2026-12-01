@@ -27,12 +27,12 @@ Use a dedicated remote Linux staging host, a supported rootful Docker Engine (28
    docker compose --env-file deployment.env exec zoom-capture python service.py setup-code
    ```
 
-3. Keep the displayed enrollment code private. On **your own computer**, replace `ADMIN@HOST` with the SSH login and hostname, then run:
+3. Keep the displayed enrollment code private and use it within 15 minutes. On **your own computer**, replace `ADMIN@HOST` with the SSH login and hostname, then run:
 
    ```sh
    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5500:127.0.0.1:5000 ADMIN@HOST
    ```
 
-4. With that tunnel open, visit [the forwarded dashboard](http://127.0.0.1:5500/setup). Enter the code and a unique passphrase, enroll and sign back in. Check Settings for `/data/archive`, `/data/logs`, the intended run time and time zone. Check Dashboard for the paused scheduler. Rehearse [backup and restore](BACKUP-AND-RESTORE.md).
+4. With that tunnel open, visit [the forwarded dashboard](http://127.0.0.1:5500/setup). Enter the code and a unique 12–1024 character passphrase, enroll and sign back in. Check Settings for `/data/archive`, `/data/logs`, the intended run time and time zone. Check Dashboard for the paused scheduler. Rehearse [backup and restore](BACKUP-AND-RESTORE.md).
 
 5. When the administrator authorizes provider testing, change `ZOOM_CAPTURE_COMMAND=serve-paused` to `ZOOM_CAPTURE_COMMAND=serve` in `deployment.env`. Recreate with `docker compose --env-file deployment.env up -d --no-build --wait`. Open Accounts, choose Add Account and configure one authorized test account and its host IDs. Test the connection and use Manual Run for one known UTC date. Compare Archive, coverage and failures to the independent inventory. Configure an optional Dropbox destination under Dropbox archive, initially keeping all local copies. Enable scheduling only after the agreed checks pass. [Live Zoom checks](LIVE-ZOOM-ACCEPTANCE.md) · [Dropbox setup](DROPBOX-SETUP.md) · [Production checklist](PRODUCTION-CHECKLIST.md)
