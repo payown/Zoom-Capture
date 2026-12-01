@@ -576,31 +576,41 @@ class DiscoveryChecks(unittest.TestCase):
             {**self.config.accounts[0], "id": f"local{i}", "account_id": f"tenant{i}"}
             for i in range(5)
         ]
-        ready = threading.Barrier(5)
-        release, fifth = threading.Event(), threading.Event()
+        verified_at_attendance = {}
+        readers_lock = threading.Lock()
+        four_readers = threading.Event()
+        timed_out = []
+
         def client_for(tenant, *_):
             def pages(path, params):
                 if path.startswith("past_meetings/"):
                     if tenant != "tenant4":
-                        ready.wait(10)
-                        if not release.wait(10):
-                            raise RuntimeError("Test did not release attendance readers.")
+                        verified = {row[0] for row in self.rows(
+                            "SELECT account_id FROM archive_objects WHERE status='verified'")}
+                        # The fourth reader releases its peers. No timeout starts while the
+                        # five real transfers, decoder runs and SQLite commits are in progress.
+                        with readers_lock:
+                            verified_at_attendance.setdefault(tenant, verified)
+                            if len(verified_at_attendance) == 4:
+                                four_readers.set()
+                        if not four_readers.wait(60):
+                            with readers_lock:
+                                timed_out.append(tenant)
+                            four_readers.set()
                     return {"participants": []}
-                if tenant == "tenant4":
-                    fifth.set()
                 return {"meetings": [{**self.meeting("occurrence", self.file("audio")), "account_id": tenant}]}
             return OfflineClient(pages, self.audio)
+
         with patch("scheduler.ZoomClient", side_effect=client_for):
             jid = self.service.run_now(target_date=self.now.date())
             try:
-                ready.wait(10)
-                self.assertTrue(fifth.is_set())
-                self.assertEqual(len(self.rows("SELECT * FROM archive_objects WHERE status='verified'")), 5)
-            finally:
-                release.set()
                 self.service.wait_for_jobs()
-            self.assertTrue(fifth.is_set())
-            self.assertEqual(self.service.get_status(jid)["selected_run"]["recordings_downloaded"], 5)
+            finally:
+                four_readers.set()
+        self.assertFalse(timed_out, "Four attendance readers never occupied the worker slots together.")
+        all_accounts = {f"local{i}" for i in range(5)}
+        self.assertEqual(verified_at_attendance, {f"tenant{i}": all_accounts for i in range(4)})
+        self.assertEqual(self.service.get_status(jid)["selected_run"]["recordings_downloaded"], 5)
 
 
 if __name__ == "__main__":
