@@ -1,0 +1,53 @@
+services:
+  zoom-capture:
+    build:
+      context: .
+      args:
+        VCS_REF: ${ZOOM_CAPTURE_REVISION:-unknown}
+    image: ${ZOOM_CAPTURE_IMAGE:-zoom-capture:local}
+    pull_policy: never
+    command: ["${ZOOM_CAPTURE_COMMAND:-serve}"]
+    user: "10001:10001"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 5m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    ports:
+      - "127.0.0.1:${ZOOM_CAPTURE_HOST_PORT:-5000}:5000"
+    networks: [dashboard]
+    environment:
+      ZOOM_CAPTURE_TUNNEL_PEER: ${ZOOM_CAPTURE_GATEWAY:-172.30.248.1}
+      ZOOM_CAPTURE_TRUSTED_PROXY: ${ZOOM_CAPTURE_TRUSTED_PROXY:-}
+      ZOOM_CAPTURE_TRUSTED_HOSTS: ${ZOOM_CAPTURE_TRUSTED_HOSTS:-}
+    volumes:
+      - type: bind
+        source: ${ZOOM_CAPTURE_DATA_ROOT:-/srv/zoom-capture}/state
+        target: /data/state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ZOOM_CAPTURE_DATA_ROOT:-/srv/zoom-capture}/archive
+        target: /data/archive
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ZOOM_CAPTURE_DATA_ROOT:-/srv/zoom-capture}/logs
+        target: /data/logs
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  dashboard:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ZOOM_CAPTURE_SUBNET:-172.30.248.0/28}
+          gateway: ${ZOOM_CAPTURE_GATEWAY:-172.30.248.1}
