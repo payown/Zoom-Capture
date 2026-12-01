@@ -28,7 +28,7 @@ jobs:
         run: |
           docker compose config --quiet
           touch templates/context-probe.html static/js/context-probe.js context_probe.py
-          docker compose build --pull zoom-capture
+          docker compose build --pull --no-cache zoom-capture
           docker image inspect "$ZOOM_CAPTURE_IMAGE" --format 'Image {{.Id}} architecture {{.Architecture}}'
           docker run --rm --network none --entrypoint python "$ZOOM_CAPTURE_IMAGE" -c \
             "from pathlib import Path; assert not list(Path('/app').rglob('*context-probe*')); assert not Path('/app/context_probe.py').exists()"
@@ -43,6 +43,16 @@ jobs:
       - name: Test real Compose lifecycle, offline recovery and restoration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 tests/container/qualification.py
+      - name: Exhaust and recover an isolated archive filesystem
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p evidence
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=32m \
+            --tmpfs /pressure:rw,nosuid,nodev,noexec,uid=10001,gid=10001,mode=0700,size=272m \
+            -v "$PWD/tests/container:/fixture:ro" --entrypoint python "$ZOOM_CAPTURE_IMAGE" \
+            -B /fixture/storage_pressure.py > evidence/storage-pressure.json
+          cat evidence/storage-pressure.json
       - name: Rehearse a two-image application upgrade and rollback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 tests/container/upgrade.py
@@ -68,7 +78,25 @@ jobs:
           npm ci --ignore-scripts
           npx playwright install --with-deps chromium
           npm run test:browser
-      - name: Retain runtime, SBOM and vulnerability evidence
+      - name: Compare two uncached native builds
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p evidence
+          manifest() {
+            docker run --rm -i --network none --read-only --entrypoint python "$1" -B - \
+              < tests/container/rebuild_manifest.py
+          }
+          manifest "$ZOOM_CAPTURE_IMAGE" > evidence/rebuild-first.json
+          cold_image="${ZOOM_CAPTURE_IMAGE}-rebuild"
+          ZOOM_CAPTURE_IMAGE="$cold_image" docker compose build --pull --no-cache zoom-capture
+          manifest "$cold_image" > evidence/rebuild-second.json
+          docker image inspect "$ZOOM_CAPTURE_IMAGE" "$cold_image" \
+            --format '{"config":{{json .Id}},"tags":{{json .RepoTags}},"rootfs":{{json .RootFS.Layers}}}' \
+            | jq -s . > evidence/rebuild-images.json
+          sha256sum evidence/rebuild-{first,second}.json
+          diff -u evidence/rebuild-{first,second}.json
+      - name: Retain runtime, SBOM, scan and rebuild evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

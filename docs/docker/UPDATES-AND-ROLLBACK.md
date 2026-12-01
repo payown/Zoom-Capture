@@ -18,6 +18,39 @@ The qualification workflow rehearses both directions against two local image tag
 
 The two rehearsal images use the candidate's native admission check. The older application's original check expects Debian FFmpeg package names. The rehearsal checkpoints its stopped database before invoking its historical backup command. Application modules, schema and backup format in the previous image come from the recorded commit.
 
+## Preserve the exact image for rollback or transfer
+
+Before stopping the running service, use the `zc` function from step 1 and set `IMAGE_EXPORT_ROOT` to an existing private backup directory outside the checkout. Record the printed tar checksum, image ID and tag separately from the export. Transfer the tar through an approved channel to a host of the same CPU architecture. Application state and recordings require their own verified backup.
+
+```sh
+(
+  set -eu
+  umask 077
+  export_dir=$(mktemp -d "$IMAGE_EXPORT_ROOT/zoom-image-XXXXXXXX")
+  image_id=$(docker inspect --format '{{.Image}}' "$(zc ps -q zoom-capture)")
+  image_tag="zoom-capture:verified-${image_id#sha256:}"
+  docker image tag "$image_id" "$image_tag"
+  docker image save --output "$export_dir/zoom-capture.tar" "$image_tag"
+  sha256sum "$export_dir/zoom-capture.tar"
+  printf 'Image ID %s\nImage tag %s\n' "$image_id" "$image_tag"
+)
+```
+
+On the destination, set `EXPECTED_TAR_SHA256` and `EXPECTED_IMAGE_ID` from that separate record, then run the following in the directory containing the transferred tar. A mismatch stops verification. Configure `ZOOM_CAPTURE_IMAGE` in the deployment environment file with the printed verified tag and use `zc up -d --no-build --wait` after the matching state restore has passed.
+
+```sh
+(
+  set -eu
+  printf '%s  zoom-capture.tar\n' "$EXPECTED_TAR_SHA256" | sha256sum -c -
+  docker image load --input zoom-capture.tar
+  image_tag="zoom-capture:verified-${EXPECTED_IMAGE_ID#sha256:}"
+  test "$(docker image inspect --format '{{.Id}}' "$image_tag")" = "$EXPECTED_IMAGE_ID"
+  printf 'Verified %s\n' "$image_tag"
+)
+```
+
+For an authorized registry image, preserve its full `REGISTRY/IMAGE@sha256:MANIFEST_DIGEST` reference and use that reference for an explicit `docker pull`. The locally built image ID and the registry manifest digest are recorded separately. [Docker image save](https://docs.docker.com/reference/cli/docker/image/save/) · [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/) · [Pull by digest](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-from-a-registry-by-digest-immutable-identifier)
+
 ## Publishing a candidate
 
 Normal branch pushes only build, test and scan. The separate manual workflow prepares versioned release-candidate and full commit tags under the GHCR package ending in `-candidate`. It requires successful qualification for both architectures, a candidate version, explicit confirmation and the remediation branch. Before enabling publication, the repository owner should configure required reviewers on the `ghcr-candidate` environment and make the workflow available to manual dispatch through the default branch's normal review process. Keep image digests with the deployment record. The workflow attaches a software bill of materials and build provenance. [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) · [Docker build attestations](https://docs.docker.com/build/metadata/attestations/)

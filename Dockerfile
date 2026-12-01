@@ -1,5 +1,8 @@
 FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 
+# UTC epoch of the signed package snapshot. Native build tools inherit it.
+ARG SOURCE_DATE_EPOCH=1796079600
+
 # Signed, dated indexes lock transitive OS dependencies on both architectures.
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
@@ -40,9 +43,11 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     ZOOM_CAPTURE_CONTAINER=1 ZOOM_CAPTURE_STATE_DIR=/data/state \
     ZOOM_CAPTURE_REVISION=${VCS_REF}
 RUN apt-get update && apt-get -y upgrade \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /var/log/apt/* \
+ && rm -f /var/log/dpkg.log /var/log/alternatives.log \
  && groupadd --gid 10001 capture \
- && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin capture
+ && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --home-dir /nonexistent --shell /usr/sbin/nologin capture \
+ && chage --lastday 2026-11-30 capture
 COPY --from=sqlite-build /build/libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0
 COPY --from=sqlite-build /build/_sqlite3.*.so /usr/local/lib/python3.13/lib-dynload/
 COPY --from=media-build /build/ffmpeg /build/ffprobe /usr/local/bin/
@@ -50,7 +55,7 @@ COPY --from=media-build /build/COPYING.LGPLv2.1 /usr/local/share/doc/ffmpeg/COPY
 RUN python -c "import pathlib,sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.54.1' and '/opt/zoom-capture/lib/libsqlite3.so.0' in pathlib.Path('/proc/self/maps').read_text()"
 WORKDIR /app
 COPY requirements-wheels.txt .
-RUN python -m pip install --no-cache-dir --disable-pip-version-check --require-hashes -r requirements-wheels.txt \
+RUN python -m pip install --no-compile --no-cache-dir --disable-pip-version-check --require-hashes -r requirements-wheels.txt \
  && python -m pip check \
  && python -m pip uninstall --yes pip \
  && rm -r /usr/local/lib/python3.13/ensurepip

@@ -23,6 +23,14 @@ A zero runtime exit status means the image meets the **staging** checks. A nonem
 
 The base digest, signed repository snapshot and locked wheels fix the dependency inputs. Security updates require a new reviewed build. The application image is built locally by default. Preserve the exact image ID for rollback. Docker's recommendations distinguish immutable digest pins from tags, which can change. [Docker build practices](https://docs.docker.com/build/building/best-practices/) · [Debian snapshots](https://snapshot.debian.org/) · [Debian 13 lifecycle](https://www.debian.org/releases/trixie/) · [Python support status](https://devguide.python.org/versions/) · [Waitress deployment](https://flask.palletsprojects.com/en/stable/deploying/waitress/)
 
+## Rebuild evidence
+
+Each native CI job builds the same revision twice with `docker compose build --pull --no-cache` and distinct local image tags. A nonzero comparison fails that architecture's job. Its artifacts contain `rebuild-first.json` and `rebuild-second.json`, plus the two image configuration IDs and root filesystem layer digests in `rebuild-images.json`.
+
+The comparison covers bytes, ownership, permissions and link targets in the installed application and Python package directories. It also covers the Python executable, FFmpeg, ffprobe, native libraries mapped while loading SQLite and both TLS implementations, the system trust bundle, and installed Debian/Python package names and versions. It records SQLite's source identifier and FFmpeg's configuration. The builder passes the UTC epoch of the pinned package snapshot to compilation, skips pip bytecode generation and removes transient apt installation logs.
+
+A passing comparison establishes matching runtime contents for those two builds on the same architecture and hosted runner. OCI timestamps, attestations, layer compression and container configuration serialization can vary between builders. Git SHA tags identify the reviewed application source. An existing registry manifest digest identifies the published image bytes. For local distribution and rollback, preserve the tested image archive and verify its image ID on load. [Docker reproducible builds](https://docs.docker.com/build/ci/github-actions/reproducible-builds/) · [BuildKit reproducibility](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) · [Exact image preservation](UPDATES-AND-ROLLBACK.md)
+
 ## Database and media qualification
 
 The Python extension names the exact shared library under `/opt/zoom-capture/lib`. The build reads the running process's library map and checks its SQLite version. This avoids architecture-specific search precedence in the system dynamic loader. Other distribution programs retain their distribution library bindings.
