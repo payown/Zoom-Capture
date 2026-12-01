@@ -33,6 +33,14 @@ for name, version, url, sha256 in [
         "bom-ref": purl, "purl": purl, "externalReferences": [{"type": "distribution", "url": url,
             "hashes": [{"alg": "SHA-256", "content": sha256}]}],
     })
+inventory = json.loads(Path("evidence/runtime.json").read_text())
+for name, version, origin in (
+    ("cpython", inventory["python"], "Docker Official Image for Python"),
+    ("openssl", inventory["cryptography_openssl"].split()[1], "Embedded in PyCA cryptography wheel"),
+):
+    purl = f"pkg:generic/{name}@{version}"
+    sbom["components"].append({"type": "application" if name == "cpython" else "library",
+        "name": name, "version": version, "description": origin, "purl": purl, "bom-ref": purl})
 path.write_text(json.dumps(sbom))
 PY
 # Report counts and advisory IDs. Keep secret-scanner matches out of public logs and artifacts.

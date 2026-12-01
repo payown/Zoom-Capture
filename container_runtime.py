@@ -186,7 +186,7 @@ def qualify(*, inspect_installation=True):
     if executable:
         result["ffmpeg_build_configuration"] = _output(executable, "-buildconf").strip()
         result["audio_decoders"] = sorted(re.findall(
-            r"^\s*A[.A-Z]{5}\s+(\S+)", _output(executable, "-decoders"), re.MULTILINE))
+            r"^\s*A[.A-Z]{5}\s+([A-Za-z0-9_.-]+)(?:\s|$)", _output(executable, "-decoders"), re.MULTILINE))
         with open(executable, "rb") as stream:
             result["ffmpeg_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
         if not {"aac", "alac"}.issubset(result["audio_decoders"]):

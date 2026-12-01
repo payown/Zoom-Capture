@@ -134,7 +134,7 @@ def exercise(work):
         csrf = http(browser, "/api/csrf")["token"]
         http(browser, "/api/setup", {"password": password, "setup_code": code}, status=403)
         http(browser, "/api/setup", {"password": password, "setup_code": code}, csrf)
-        assert not http(browser, "/api/status")["scheduler_active"]
+        assert http(browser, "/api/status")["scheduler_state"] == "Paused"
         token = http(browser, "/api/csrf")["token"]
         account = http(browser, "/api/accounts", dict(custom_name="Synthetic", account_id="tenant",
                        client_id="fixture", client_secret=credential, host_mode="selected",

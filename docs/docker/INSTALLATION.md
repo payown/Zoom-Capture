@@ -1,0 +1,19 @@
+# Installing and operating Zoom Capture on Linux
+
+The [quick start](QUICK-START.md) contains the command sequence for a fresh, paused installation. The administrator needs SSH, an accurately synchronized system clock, a supported Docker Engine and Compose v2, Git (or a verified source archive), sudo for directory ownership, a local build disk, storage for recordings, and separate encrypted backup capacity. Enable the Docker daemon at boot using the host's service manager. Check `docker version`, `docker compose version`, `df -h /srv` and `findmnt -T /srv`. Rootless Docker, user-namespace remapping and network-backed mounts require separate qualification. [Docker host access](https://docs.docker.com/engine/install/linux-postinstall/) · [Storage requirements](STORAGE-REQUIREMENTS.md)
+
+The build downloads the pinned official Python base image, SQLite sources, signed Debian packages and hash-locked Python wheels. A deployment with Internet egress restrictions can build on a trusted machine of the same architecture and transport the image with `docker image save` and `docker image load`. Compare the image ID at both ends, supply the recorded tag as `ZOOM_CAPTURE_IMAGE` and use `up -d --no-build --wait`. Keep the reviewed Compose file and installation scripts with the deployment. [Runtime qualification](RUNTIME-QUALIFICATION.md)
+
+## Accessible operation
+
+1. From the project directory add `--env-file deployment.env` to every Compose operation. The examples use service `zoom-capture`. `docker compose --env-file deployment.env ps` reports service status and health as text.
+2. Enroll through the SSH tunnel before adding a public HTTPS route. Setup codes come from an interactive administrator shell. Success binds the password verifier to this installation. Repeating the setup-code command after enrollment exits with an enrolled-owner message.
+3. In Settings choose the daily run time and IANA time zone, discovery overlap and historical window. Save, then use Test Paths. The mounted directories appear as paths inside the container. The administrator reads the same recordings on the host under `/srv/zoom-capture/archive`. [Configuration](CONFIGURATION.md)
+4. Configure each authorized Zoom account separately. In Accounts choose Add Account. Give it a distinct name, enter the Server-to-Server OAuth credentials and select either explicit host IDs or all active hosts under the intended grants. Test the connection. [Zoom account setup](../../ZOOM_SETUP.md)
+5. Open Manual Run. Choose one account and a known UTC date. Start the run and follow the job status, including per-host failures and unresolved coverage. On Archive inspect verified files, unverified copies and private recovery candidates. Statistics and Logs provide the supporting details. Resolve differences before enabling the daily schedule.
+6. For a permanent Dropbox destination, connect a scoped app, test the destination, enable uploads and keep verified recordings locally during qualification. The Dropbox page separately reports remote verification. Follow the controlled [Dropbox acceptance procedure](DROPBOX-ACCEPTANCE.md).
+7. Complete [target-host and production checks](PRODUCTION-CHECKLIST.md), including storage, restore, reboot, an independent inventory and the administrator's keyboard/screen-reader rehearsal. Keep the SSH tunnel or configure the [existing HTTPS proxy](REMOTE-ACCESS.md).
+
+## Maintenance and removal
+
+Use the [backup guide](BACKUP-AND-RESTORE.md), [update and rollback guide](UPDATES-AND-ROLLBACK.md) and [troubleshooting guide](TROUBLESHOOTING.md). To decommission the service, first stop scheduling, wait for any job to finish and verify a protected backup. Run `docker compose --env-file deployment.env down`. This removes the service and its Compose network. The recordings, logs and state remain in their bind directories. Retain the keys together with the database and encrypted configuration for as long as recovery is required.

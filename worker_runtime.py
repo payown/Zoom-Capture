@@ -516,12 +516,21 @@ class WorkerRuntime:
                 owner.release()
                 healthy = False
         enabled = bool(clock["enabled"] and healthy and not self._offline)
+        if self._offline:
+            scheduler_state = "Paused for offline inspection"
+        elif not clock["enabled"]:
+            scheduler_state = "Paused"
+        elif enabled:
+            scheduler_state = "Active"
+        else:
+            scheduler_state = "Unavailable"
         last = self.ledger.get_run("state!='running'")
         selected = self.ledger.get_run("job_id=?", (job_id,)) if job_id else active or last
         return {
             "is_running": bool(active),
             "attendance_maintenance": self.ledger.attendance_maintenance(),
             "scheduler_active": enabled,
+            "scheduler_state": scheduler_state,
             "pending_schedule": self.ledger.pending_day(),
             "next_run_time": clock["next_run"] if enabled else None,
             "scheduler_error": clock["fault"]

@@ -1,5 +1,9 @@
 """Restore a witnessed installation onto fresh physical directories at its original mount path."""
 import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,7 +13,7 @@ from app import create_app
 from archive_store import ArchiveStore
 from config_manager import ConfigManager
 from container_runtime import bind_archive
-from docker_snapshot import INCOMPLETE, LOCK, TREES, run
+from docker_snapshot import INCOMPLETE, LOCK, TREES, inventory, run
 from filelock import FileLock, Timeout
 
 
@@ -76,3 +80,33 @@ class DockerSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different installations"):
             run("create", self.data, self.snapshot)
         self.assertFalse((self.snapshot / "zoom-capture-snapshot.json").exists())
+
+    def test_stopped_wal_preserves_committed_pages_before_seal(self):
+        # Simulate a container exit after COMMIT and before the last writer closes.
+        script = """import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute('PRAGMA journal_mode=wal').fetchone()[0] == 'wal'
+db.execute('PRAGMA wal_autocheckpoint=0')
+db.execute('CREATE TABLE checkpoint_fixture(value INTEGER)')
+db.execute('INSERT INTO checkpoint_fixture VALUES (47)')
+db.commit()
+os._exit(0)
+"""
+        subprocess.run([sys.executable, "-I", "-c", script, str(self.db)], check=True)
+        self.assertGreater(self.db.with_name(self.db.name + "-wal").stat().st_size, 0)
+        seal = run("create", self.data, self.snapshot)
+        run("verify", self.data, self.snapshot, seal)
+        with closing(sqlite3.connect((self.snapshot / "state/zoom_capture.db").as_uri() + "?immutable=1", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT value FROM checkpoint_fixture").fetchone(), (47,))
+
+    def test_copy_refuses_to_descend_into_its_own_backup_volume(self):
+        # Inside a container the host can mount this directory a second time under /backup.
+        # The inodes still compare equal even though the mount paths appear unrelated.
+        parent = self.archive / "other-mount"
+        parent.mkdir(mode=0o700)
+        destination = parent / "snapshot"
+        destination.mkdir(mode=0o700)
+        for name in TREES:
+            (destination / name).mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            inventory(self.data, copying_to=destination)

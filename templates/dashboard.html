@@ -22,7 +22,7 @@ Pending upload size {{ dropbox_report.pending_bytes|filesizeformat(true) }}.</p>
 {% else %}<p>Dropbox disconnected. Recordings use the configured local archive.</p>{% endif %}
 <a href="/dropbox">Dropbox connection, upload queue and verification</a></section>
 <section class="panel"><h2>Scheduling</h2><dl class="metrics">
-<div><dt>Scheduler</dt><dd id="schedulerHealth">{{ "Active" if status.scheduler_active else "Stopped or unavailable" }}</dd></div>
+<div><dt>Scheduler</dt><dd id="schedulerHealth">{{ status.scheduler_state }}</dd></div>
 <div><dt>Next scheduled run</dt><dd id="nextRun">{{ status.next_run_time or "None scheduled" }}</dd></div>
 <div><dt>Enabled accounts</dt><dd>{{ enabled_count }} of {{ total_count }}</dd></div></dl>
 <p id="clockFault">{{ status.scheduler_error or "" }}</p>

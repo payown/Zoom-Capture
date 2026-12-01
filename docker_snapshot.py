@@ -101,6 +101,25 @@ def compare(expected, actual):
             raise ValueError("Snapshot verification failed. Physical file sharing differs.")
 
 
+def checkpoint_stopped_database(state):
+    """Let SQLite recover its own journals while both service ownership locks are held."""
+    path = state / "zoom_capture.db"
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        candidate = checked_path(state, path.name + suffix)
+        if candidate.exists():
+            info = candidate.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Unsafe SQLite file in the stopped installation.")
+    # mode=rw refuses a missing database. A second writer or an active snapshot
+    # reader causes a busy result, so no seal can be created for an unquiesced set.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.rollback()
+        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise ValueError("SQLite remains busy. Stop other readers and writers before taking a snapshot.")
+
+
 def verify_state(state):
     snapshot_digests(state)  # Also checks for unclosed sidecars, schema and SQLite integrity.
     if not all((state / ".zoom-capture-secrets" / key).is_file()
@@ -230,6 +249,7 @@ def run(command, data, snapshot, witness=None):
         if marker.exists():
             raise ValueError("Incomplete restore. Preserve this copy and restore to fresh empty storage.")
         if command == "create":
+            checkpoint_stopped_database(data / "state")
             verify_state(data / "state")
             snapshot.mkdir(mode=0o700)
             for name in TREES:

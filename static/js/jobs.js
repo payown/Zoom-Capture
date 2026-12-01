@@ -65,7 +65,7 @@ function display(status) {
     busy = Boolean(status.is_running); choose();
     const job = status.selected_run || (!tracked ? status.last_attempted_run || status.last_run : null);
     if (byId("schedulerHealth")) {
-        byId("schedulerHealth").textContent = status.scheduler_active ? "Active" : "Stopped or unavailable";
+        byId("schedulerHealth").textContent = status.scheduler_state || (status.scheduler_active ? "Active" : "Unavailable");
         byId("nextRun").textContent = dateText(status.next_run_time);
         byId("clockFault").textContent = status.scheduler_error || "";
         const pending = status.pending_schedule;

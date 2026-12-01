@@ -2,7 +2,13 @@
 
 Zoom Capture archives M4A cloud recordings from selected hosts across Zoom accounts. The Flask dashboard manages credentials, hosts and scheduling, reports account and host outcomes, and browses the archive inventory. SQLite tracks discovery, retries and verified files. An unpublished or invalid transfer cannot replace an existing archive file.
 
-## Install and start
+## Install on a remote Docker host
+
+For a fresh staging installation use Docker Compose. One non-root service runs the dashboard and scheduler. Configuration, keys, history, pending work, logs and recordings survive replacement in private host directories. Local archival works independently. The optional Dropbox destination verifies each uploaded file and keeps local copies by default.
+
+Start with the [Docker quick start](docs/docker/QUICK-START.md), [installation guide](docs/docker/INSTALLATION.md), [Dropbox setup](docs/docker/DROPBOX-SETUP.md) and [current release gates](docs/docker/RELEASE-BLOCKERS.md).
+
+## Install and start a native service
 
 1. Create a private CPython 3.12 or 3.13 virtual environment and install `python -m pip install -r requirements-wheels.txt`. Install a maintained FFmpeg with MOV/M4A, AAC and streamhash support. Under the service identity, run `python service.py check-runtime` and review flagged components. [Native runtime requirements](docs/remediation-round-2/RUNTIME-REQUIREMENTS.md)
 2. Prepare a private local state directory and a separate, dedicated archive directory. On POSIX, the service user must own the state directory with mode 0700. On Windows, restrict the inherited ACL to the service identity and designated administrators. Use the canonical archive path. SQLite and locks belong on local storage. For existing installations, take a witnessed backup and inspect a copy with `serve-paused`. [Migration](docs/remediation-round-2/MIGRATION-VALIDATION.md) · [Rollback](docs/remediation-round-2/ROLLBACK-VALIDATION.md)

@@ -9,6 +9,9 @@ on:
         description: Type publish-nonproduction-candidate
         required: true
 permissions: {}
+concurrency:
+  group: zoom-capture-candidate-publication
+  cancel-in-progress: false
 jobs:
   publish:
     if: github.ref == 'refs/heads/codex/production-remediation' && inputs.confirmation == 'publish-nonproduction-candidate'
@@ -41,8 +44,16 @@ jobs:
         run: |
           echo "$PACKAGE_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
+          lookup_error=$(mktemp)
           for tag in "$VERSION" "sha-$GITHUB_SHA"; do
-            if docker buildx imagetools inspect "$image:$tag"; then exit 1; fi
+            if docker buildx imagetools inspect "$image:$tag" 2>"$lookup_error"; then
+              echo "Candidate tag already exists."
+              exit 1
+            fi
+            if ! grep -Eiq 'manifest unknown|name unknown|404 Not Found' "$lookup_error"; then
+              echo "Registry did not confirm that the candidate tag is available."
+              exit 1
+            fi
           done
           docker buildx build --platform linux/amd64,linux/arm64 --build-arg "VCS_REF=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" --provenance=mode=max --sbom=true \

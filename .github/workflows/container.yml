@@ -21,13 +21,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Build final production image
         id: build
         run: |
           docker compose config --quiet
+          touch templates/context-probe.html static/js/context-probe.js context_probe.py
           docker compose build --pull zoom-capture
           docker image inspect "$ZOOM_CAPTURE_IMAGE" --format 'Image {{.Id}} architecture {{.Architecture}}'
+          docker run --rm --network none --entrypoint python "$ZOOM_CAPTURE_IMAGE" -c \
+            "from pathlib import Path; assert not list(Path('/app').rglob('*context-probe*')); assert not Path('/app/context_probe.py').exists()"
       - name: Inventory loaded runtimes and run qualification
         shell: bash
         run: |
@@ -39,6 +43,9 @@ jobs:
       - name: Test real Compose lifecycle, offline recovery and restoration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 tests/container/qualification.py
+      - name: Rehearse a two-image application upgrade and rollback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 tests/container/upgrade.py
       - name: Run regressions with installed production modules and native executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
