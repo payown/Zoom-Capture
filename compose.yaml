@@ -11,6 +11,11 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 5m
+    pids_limit: 512
+    ulimits:
+      core:
+        soft: 0
+        hard: 0
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -23,6 +28,7 @@ services:
       ZOOM_CAPTURE_TUNNEL_PEER: ${ZOOM_CAPTURE_GATEWAY:-172.30.248.1}
       ZOOM_CAPTURE_TRUSTED_PROXY: ${ZOOM_CAPTURE_TRUSTED_PROXY:-}
       ZOOM_CAPTURE_TRUSTED_HOSTS: ${ZOOM_CAPTURE_TRUSTED_HOSTS:-}
+      ZOOM_CAPTURE_MEDIA_CDN_HOSTS: ${ZOOM_CAPTURE_MEDIA_CDN_HOSTS:-}
     volumes:
       - type: bind
         source: ${ZOOM_CAPTURE_DATA_ROOT:-/srv/zoom-capture}/state

@@ -1,8 +1,40 @@
 name: Docker qualification
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 1'
 permissions:
   contents: read
 jobs:
+  dependencies:
+    name: Python advisories and base image updates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check every pinned application and test dependency against PyPI
+        run: python3 tools/check_dependencies.py --include-dev
+      - name: Compare the pinned base with the current tag and supported patch series
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(awk '$1=="FROM" && $2 ~ /^python:/ {print $2; exit}' Dockerfile)
+          [[ "$pin" =~ ^(python:([0-9]+\.[0-9]+)\.[0-9]+(-slim-[a-z]+))@(sha256:[[:xdigit:]]{64})$ ]]
+          tags=("${BASH_REMATCH[1]}" "python:${BASH_REMATCH[2]}${BASH_REMATCH[3]}")
+          expected=${BASH_REMATCH[4]}
+          for tag in "${tags[@]}"; do
+            digest=$(docker buildx imagetools inspect "$tag" | awk '$1=="Digest:" {print $2}')
+            [[ "$digest" =~ ^sha256:[[:xdigit:]]{64}$ ]]
+            echo "$tag resolves to \`$digest\` (pin \`$expected\`)" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$digest" != "$expected" ]]; then
+              echo "::warning::Base image update available for $tag. Review the manifest, rebuild and requalify."
+            fi
+          done
   qualify:
     name: Linux ${{ matrix.arch }} image
     runs-on: ${{ matrix.runner }}
@@ -38,7 +70,10 @@ jobs:
             sudo apt-get install --no-install-recommends -y skopeo
           fi
           bash tests/container/build_oci.sh first "$ZOOM_CAPTURE_IMAGE"
-          docker image inspect "$ZOOM_CAPTURE_IMAGE" --format 'Image {{.Id}} architecture {{.Architecture}}'
+          docker image inspect "$ZOOM_CAPTURE_IMAGE" \
+            --format '{"config":{{json .Id}},"architecture":{{json .Architecture}},"docker_bytes":{{.Size}}}' \
+            | tee evidence/image-size.json
+          stat -c '%s' "$RUNNER_TEMP/oci-first/zoom-capture.oci.tar" | jq '{oci_archive_bytes:.}' > evidence/transfer-size.json
           docker run --rm --network none --entrypoint python "$ZOOM_CAPTURE_IMAGE" -c \
             "from pathlib import Path; assert not list(Path('/app').rglob('*context-probe*')); assert not Path('/app/context_probe.py').exists()"
       - name: Inventory loaded runtimes and run qualification

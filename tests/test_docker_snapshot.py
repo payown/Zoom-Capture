@@ -68,6 +68,25 @@ class DockerSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decrypt"):
             run("create", self.data, self.backups / "mixed")
 
+    def test_plaintext_provider_grants_require_protection_before_snapshot(self):
+        import json
+        config = ConfigManager(self.state / "config.json")
+        config.update_dropbox({"app_key": "fixture", "account_id": "fixture", "refresh_token": "synthetic"},
+                              revision=config.get_dropbox()["revision"])
+        stored = config.load()
+        for name, section in (("client_secret", stored["accounts"][0]), ("refresh_token", stored["dropbox"]),
+                              ("oauth_verifier", stored["dropbox"])):
+            with self.subTest(field=name):
+                original = section[name]
+                section[name] = "synthetic-private-grant"
+                config.config_path.write_text(json.dumps(stored), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "encryption before backup"):
+                    run("create", self.data, self.snapshot)
+                self.assertFalse(self.snapshot.exists())
+                section[name] = original
+        config.ensure_config_exists()
+        self.assertTrue(run("create", self.data, self.snapshot))
+
     def test_live_writer_and_incomplete_copy_refused(self):
         with FileLock(str(self.state / LOCK), timeout=0), self.assertRaises(Timeout):
             run("create", self.data, self.snapshot)

@@ -48,6 +48,41 @@ def up():
     compose("up", "-d", "--no-build", "--force-recreate", "--wait", "--wait-timeout", "120")
 
 
+def verify_confinement():
+    """Inspect the running production service before adding the qualification fixture mount."""
+    args = ["docker", "compose", "-f", "compose.yaml"]
+    cid = command(*args, "ps", "-q", SERVICE).stdout.strip()
+    container, = json.loads(command("docker", "inspect", cid).stdout)
+    host = container["HostConfig"]
+    assert container["Config"]["User"] == "10001:10001" and host["ReadonlyRootfs"]
+    assert host["Init"] and not host["Privileged"] and host["PidsLimit"] == 512
+    assert not host["Devices"] and not host["DeviceRequests"] and not host["CapAdd"]
+    assert host["CapDrop"] == ["ALL"] and host["NetworkMode"] != "host"
+    assert not host["PidMode"] and host["IpcMode"] != "host"
+    assert host["RestartPolicy"]["Name"] == "unless-stopped"
+    assert container["Config"]["StopTimeout"] == 300
+    expected = {"/data/" + name: str(Path(os.environ["ZOOM_CAPTURE_DATA_ROOT"]) / name)
+                for name in ("state", "archive", "logs")}
+    binds = {m["Destination"]: m["Source"] for m in container["Mounts"]
+             if m["Type"] == "bind" and m["RW"] and m["Propagation"] == "rprivate"}
+    assert binds == expected
+    assert all(m["Destination"] in {*expected, "/tmp"} for m in container["Mounts"])
+    assert {"rw", "nodev", "noexec", "nosuid"} <= set(host["Tmpfs"]["/tmp"].split(","))
+    assert container["NetworkSettings"]["Ports"] == {"5000/tcp": [
+        {"HostIp": "127.0.0.1", "HostPort": os.environ["ZOOM_CAPTURE_HOST_PORT"]}]}
+    probe = ("import json,resource; from pathlib import Path; "
+             "s = dict(line.split(':',1) for line in Path('/proc/1/status').read_text().splitlines()); "
+             "print(json.dumps([s['CapBnd'].strip(), s['NoNewPrivs'].strip(), s['Seccomp'].strip(), "
+             "resource.getrlimit(resource.RLIMIT_CORE)]))")
+    bounds, no_new_privs, seccomp, core = json.loads(command(*args, "exec", "-T", SERVICE,
+                                                            "python", "-c", probe).stdout)
+    assert int(bounds, 16) == 0 and no_new_privs == "1" and seccomp == "2" and core == [0, 0]
+    security = json.loads(command("docker", "info", "--format", "{{json .SecurityOptions}}").stdout)
+    if any("apparmor" in option for option in security):
+        assert container["AppArmorProfile"] == "docker-default"
+    print("Validated running service mounts, loopback port, seccomp, capabilities and process limits.")
+
+
 def http(opener, route, fields=None, token=None, status=200, headers=None):
     hdr = dict(headers or {})
     if token:
@@ -126,6 +161,7 @@ def exercise(work):
     password, credential = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
     try:
         command("docker", "compose", "-f", "compose.yaml", "up", "-d", "--no-build", "--wait")
+        verify_confinement()
         command("docker", "compose", "-f", "compose.yaml", "exec", "-T", SERVICE,
                 "python", "container_runtime.py", "health")
         up()

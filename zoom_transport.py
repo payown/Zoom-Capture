@@ -1,10 +1,11 @@
 """Authenticated API requests with sanitized errors and provider-aware retry delays."""
 
 import base64
+import re
+import sys
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
 
 import requests
 
@@ -60,9 +61,10 @@ class ZoomTransport:
         self._token_expiry = 0
         self._base = ZOOM_API_BASE
         self._session = requests.Session()
+        self._session.trust_env = False  # Use the provider grant and the installed CA bundle.
 
     def authenticate(self):
-        if self._access_token and time.time() < self._token_expiry:
+        if self._access_token and time.monotonic() < self._token_expiry:
             return self._access_token
         encoded = base64.b64encode(f"{self._client_id}:{self._client_secret}".encode()).decode()
         try:
@@ -85,31 +87,27 @@ class ZoomTransport:
             data = object_body(response)
         token = data.get("access_token")
         try:
-            lifetime = int(data.get("expires_in", 3600))
+            lifetime = int(data.get("expires_in"))
         except (ValueError, TypeError, OverflowError):
             lifetime = 0
-        if not isinstance(token, str) or not token or lifetime <= 0:
+        if (not isinstance(token, str) or not token or type(data.get("expires_in")) is bool
+                or not 0 < lifetime <= sys.float_info.max):
             raise ZoomAuthError("Zoom did not issue a usable access token.")
         cluster = data.get("api_url")
-        if cluster:
-            parts = urlsplit(cluster)
-            if (
-                parts.scheme != "https"
-                or parts.username is not None
-                or parts.password is not None
-                or parts.port not in (None, 443)
-                or not parts.hostname
-                or not parts.hostname.endswith(".zoom.us")
-                or parts.path not in ("", "/")
-                or parts.query
-                or parts.fragment
-            ):
+        base = ZOOM_API_BASE
+        if cluster is not None:
+            match = isinstance(cluster, str) and re.fullmatch(
+                r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+zoom\.us)(?::443)?/?",
+                cluster, re.ASCII | re.IGNORECASE,
+            )
+            if not match:
                 raise ZoomAuthError(
                     "Zoom returned an unsupported API cluster. Check the tenant region."
                 )
-            self._base = f"https://{parts.hostname}/v2"
+            base = f"https://{match.group(1).lower()}/v2"
+        self._base = base
         self._access_token = token
-        self._token_expiry = time.time() + max(0, lifetime - self.TOKEN_REFRESH_BUFFER)
+        self._token_expiry = time.monotonic() + max(0, lifetime - self.TOKEN_REFRESH_BUFFER)
         return token
 
     def _request_with_retry(self, method, url, scope=None, **kwargs):

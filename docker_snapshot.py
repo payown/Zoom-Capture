@@ -120,7 +120,7 @@ def checkpoint_stopped_database(state):
             raise ValueError("SQLite remains busy. Stop other readers and writers before taking a snapshot.")
 
 
-def verify_state(state):
+def verify_state(state, *, creating=False):
     snapshot_digests(state)  # Also checks for unclosed sidecars, schema and SQLite integrity.
     if not all((state / ".zoom-capture-secrets" / key).is_file()
                for key in ("session.key", "credentials.key")):
@@ -130,6 +130,12 @@ def verify_state(state):
     encryption_key(state)
     cfg = ConfigManager(state / "config.json")
     cfg.verify_database(offline_snapshot=True)
+    if creating:
+        stored = cfg.load()
+        grants = [account["client_secret"] for account in stored["accounts"]]
+        grants.extend(stored.get("dropbox", {}).get(field) for field in ("refresh_token", "oauth_verifier"))
+        if any(value and not value.startswith("enc:") for value in grants):
+            raise ValueError("Provider credentials need encryption before backup. Run check-config on private state.")
     cfg.get_accounts()
     cfg.get_dropbox(secrets=True)
 
@@ -250,7 +256,7 @@ def run(command, data, snapshot, witness=None):
             raise ValueError("Incomplete restore. Preserve this copy and restore to fresh empty storage.")
         if command == "create":
             checkpoint_stopped_database(data / "state")
-            verify_state(data / "state")
+            verify_state(data / "state", creating=True)
             snapshot.mkdir(mode=0o700)
             for name in TREES:
                 (snapshot / name).mkdir(mode=0o700)

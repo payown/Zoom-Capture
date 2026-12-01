@@ -12,6 +12,7 @@ echo "$digest  $scanner/release" | sha256sum -c -
 tar -xzf "$scanner/release" -C "$scanner" trivy
 mkdir -p evidence
 "$scanner/trivy" image --scanners vuln --format json --output evidence/vulnerabilities.json "$ZOOM_CAPTURE_IMAGE"
+"$scanner/trivy" version --format json > evidence/scanner-version.json
 "$scanner/trivy" image --format cyclonedx --output evidence/sbom.json "$ZOOM_CAPTURE_IMAGE"
 # OS package scanners cannot identify both custom native builds. Record their
 # exact upstream distributions alongside the detected Python and OS packages.
@@ -44,13 +45,17 @@ for name, version, origin in (
 path.write_text(json.dumps(sbom))
 PY
 # Report counts and advisory IDs. Keep secret-scanner matches out of public logs and artifacts.
-"$scanner/trivy" image --scanners secret --exit-code 1 --quiet --format json --output /dev/null "$ZOOM_CAPTURE_IMAGE"
+"$scanner/trivy" image --scanners secret --image-config-scanners secret --exit-code 1 --quiet --format json --output /dev/null "$ZOOM_CAPTURE_IMAGE"
+mkdir "$scanner/source"
+git archive HEAD | tar -x -C "$scanner/source"
+"$scanner/trivy" fs --scanners secret --exit-code 1 --quiet --format json --output /dev/null "$scanner/source"
 python3 - <<'PY'
 import collections, json, sys
 items = [v for r in json.load(open('evidence/vulnerabilities.json'))['Results'] for v in r.get('Vulnerabilities', [])]
 print('Findings by severity and fix availability:', dict(collections.Counter((v['Severity'],bool(v.get('FixedVersion'))) for v in items)))
-blocking = sorted({(v['VulnerabilityID'],v['PkgName'],v['FixedVersion']) for v in items if v['Severity'] in ('HIGH','CRITICAL') and v.get('FixedVersion')})
+blocking = sorted({(v['VulnerabilityID'],v['PkgName'],v.get('FixedVersion') or 'no package fix reported')
+                   for v in items if v['Severity'] == 'CRITICAL' or (v['Severity'] == 'HIGH' and v.get('FixedVersion'))})
 for finding in blocking:
-    print('Fix available:', *finding)
+    print('Blocking finding:', *finding)
 sys.exit(bool(blocking))
 PY

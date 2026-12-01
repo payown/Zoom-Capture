@@ -21,8 +21,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from waitress import create_server, wasyncore
 
 from app import create_app
+from dropbox_api import DropboxClient, DropboxError
 from runtime_secrets import bootstrap_token
 from service import dashboard_server_options
+from zoom_api import ZoomAuthError, ZoomClient
 
 
 def ephemeral_tls(root):
@@ -97,6 +99,50 @@ def https_proxy(app, root):
 
 
 class DashboardProxyTests(unittest.TestCase):
+    def test_provider_clients_reject_untrusted_tls_before_sending_a_grant(self):
+        received = []
+
+        class TokenEndpoint(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(self.path)
+                self.send_response(403)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        context, cert = ephemeral_tls(root)
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), TokenEndpoint))
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        endpoint = "https://127.0.0.1:" + str(server.server_port)
+        self.enterContext(patch("zoom_transport.ZOOM_OAUTH_URL", endpoint + "/zoom"))
+        self.enterContext(patch("dropbox_api.TOKEN", endpoint + "/dropbox"))
+        # Ambient CA overrides must not redirect trust for either provider.
+        self.enterContext(patch.dict(os.environ, {"REQUESTS_CA_BUNDLE": str(cert)}))
+        zoom = ZoomClient("fixture", "fixture", "fixture")
+        dropbox = DropboxClient("fixture", "fixture")
+        self.addCleanup(zoom.close)
+        self.addCleanup(dropbox.close)
+        for path, session, invoke, error in (
+            ("/zoom", zoom._session, zoom.authenticate, ZoomAuthError),
+            ("/dropbox", dropbox.session, dropbox.account, DropboxError),
+        ):
+            with self.subTest(path=path):
+                received.clear()
+                with self.assertRaises(error):
+                    invoke()
+                self.assertEqual(received, [])
+                # Prove the same fixture is reachable when explicitly trusted.
+                session.verify = str(cert)
+                with self.assertRaises(error):
+                    invoke()
+                self.assertEqual(received, [path])
+
     def test_remote_https_owner_and_download(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             "ZOOM_CAPTURE_PORT": "0", "ZOOM_CAPTURE_TRUSTED_PROXY": "127.0.0.1",

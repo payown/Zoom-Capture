@@ -220,8 +220,8 @@ class ZoomClient(ZoomTransport):
             valid = (
                 parts.scheme == "https"
                 and parts.port in (None, 443)
-                and not parts.username
-                and not parts.password
+                and parts.username is None
+                and parts.password is None
                 and not parts.fragment
                 and not any(ord(c) < 33 or c == chr(92) for c in url)
             )
@@ -259,11 +259,9 @@ class ZoomClient(ZoomTransport):
             if send_bearer:
                 headers["Authorization"] = f"Bearer {self.authenticate()}"
             try:
-                # Explicit auth suppresses ambient .netrc credentials on signed CDN requests.
                 with self._session.get(
                     current,
                     headers=headers,
-                    auth=lambda req: req,
                     stream=True,
                     timeout=(30, 300),
                     allow_redirects=False,

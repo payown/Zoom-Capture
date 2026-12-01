@@ -44,6 +44,17 @@ class DropboxAPITests(unittest.TestCase):
         self.assertEqual(calls[3].kwargs["headers"]["Authorization"], "Bearer second")
         self.assertTrue(all(c.kwargs["allow_redirects"] is False for c in calls))
 
+    def test_invalid_refresh_never_sends_or_caches_the_returned_bearer(self):
+        for lifetime in (None, True, 0, -1, float("inf")):
+            with self.subTest(lifetime=lifetime):
+                self.post.reset_mock()
+                self.post.return_value = response(200, {"access_token": "fixture-token", "expires_in": lifetime})
+                with self.assertRaises(DropboxError) as error:
+                    self.client.account()
+                self.assertNotIn("fixture-token", str(error.exception))
+                self.assertIsNone(self.client.token)
+                self.assertEqual(self.post.call_count, 1)
+
     def test_rate_limits_outages_quota_permission_and_missing_paths(self):
         for code, tags, kind in [
             (429, {}, "throttle"), (503, {}, "retry"), (409, {".tag":"path","path":{".tag":"insufficient_space"}}, "action"),

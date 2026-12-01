@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-import math
+import sys
 import time
 import unicodedata
 import uuid
@@ -143,11 +143,13 @@ class DropboxClient:
             if not self.token or time.monotonic() >= self.expires:
                 info = _token(self.session, {"grant_type": "refresh_token", "refresh_token": self.refresh_token,
                                              "client_id": self.app_key})
-                self.token = info.get("access_token")
+                token = info.get("access_token")
                 lifetime = info.get("expires_in")
-                if not isinstance(self.token, str) or not self.token or not isinstance(lifetime, (int, float)) or not math.isfinite(lifetime):
+                if (not isinstance(token, str) or not token or type(lifetime) not in (int, float)
+                        or not 0 < lifetime <= sys.float_info.max):
                     raise DropboxError("Dropbox returned incomplete token information. Reconnect the account.", "action")
-                self.expires = time.monotonic() + max(1, lifetime - 60)
+                self.token = token
+                self.expires = time.monotonic() + max(0, lifetime - 60)
             headers = {"Authorization": "Bearer " + self.token}
             if content is None:
                 headers["Content-Type"] = "application/json"

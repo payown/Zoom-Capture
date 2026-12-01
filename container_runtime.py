@@ -2,12 +2,14 @@
 
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import platform
 import re
 import shutil
 import sqlite3
+import ssl
 import stat
 import subprocess
 import sys
@@ -16,6 +18,8 @@ from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path, PurePosixPath
 
 from filelock import FileLock, Timeout
+from requests.certs import where as requests_ca_bundle
+from urllib3.util.ssl_ import create_urllib3_context
 
 from file_manager import sync_directory
 from runtime_check import configure_journal, inventory, review_items
@@ -153,14 +157,24 @@ def qualify(*, inspect_installation=True):
     result["revision"] = os.environ.get("ZOOM_CAPTURE_REVISION", "unknown")
     result["upstream_version_review"] = review_items(result)
     problems = set(result["upstream_version_review"])
-    # These releases predate the Nov 24 advisory. For this application the affected
-    # QUIC, DANE and CMS/CRL interfaces are unused. Keep the raw findings visible.
+    # Application-specific staging assessment for the exact November versions.
+    # Review each upstream advisory and its prerequisites in RUNTIME-QUALIFICATION.
     tls_review = []
     for name, version in (("python_tls", "3.5.9"), ("cryptography_openssl", "4.0.3")):
         if name in problems and result[name].split()[:2] == ["OpenSSL", version]:
             problems.remove(name)
             tls_review.append(name)
     result["staging_tls_disposition"] = tls_review
+    # Load the same CA file that Requests selects for its default HTTPS adapter.
+    context = create_urllib3_context()
+    context.load_verify_locations(cafile=requests_ca_bundle())
+    result["https_client"] = {
+        "trusted_ca_count": context.cert_store_stats()["x509_ca"],
+        "certificate_required": context.verify_mode == ssl.CERT_REQUIRED,
+        "checks_hostname": context.check_hostname,
+    }
+    if not all(result["https_client"].values()):
+        problems.add("HTTPS certificate verification")
     if result["architecture"] not in ("x86_64", "aarch64"):
         problems.add("architecture")
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,8 +210,23 @@ def qualify(*, inspect_installation=True):
                 problems.add(required)
     result["system_packages"] = _output(
         "dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n",
-        "libssl3t64", "libsqlite3-0", "libc6", "libzstd1", "passwd", "ca-certificates"
+        "libssl3t64", "libsqlite3-0", "libc6", "libzstd1", "ca-certificates"
     ).splitlines()
+    dependencies = {}
+    targets = [sys.executable, shutil.which("ffmpeg"), shutil.which("ffprobe")]
+    for module in ("_ssl", "_sqlite3", "cryptography.hazmat.bindings._rust"):
+        targets.append(importlib.util.find_spec(module).origin)
+    for target in targets:
+        if target is None:
+            problems.add("missing native executable")
+            continue
+        # ldd runs only against trusted image files. Drop randomized load addresses.
+        libraries = [re.sub(r"\s+\(0x[\da-fA-F]+\)$", "", line.strip())
+                     for line in _output("ldd", target).splitlines()]
+        dependencies[target] = libraries
+        if any("not found" in line for line in libraries):
+            problems.add("unresolved native dependency")
+    result["native_dependencies"] = dependencies
     result["blockers"] = sorted(problems)
     return result
 

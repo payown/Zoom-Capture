@@ -34,21 +34,19 @@ RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev m
        --enable-encoder=aac,pcm_s16le,mpeg4 \
  && make -j2 ffmpeg ffprobe
 
-FROM base AS runtime
-ARG VCS_REF=unknown
-LABEL org.opencontainers.image.title="Zoom Capture" \
-      org.opencontainers.image.source="https://github.com/payown/Zoom-Capture" \
-      org.opencontainers.image.revision=${VCS_REF}
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
-    ZOOM_CAPTURE_CONTAINER=1 ZOOM_CAPTURE_STATE_DIR=/data/state \
-    ZOOM_CAPTURE_REVISION=${VCS_REF}
+FROM base AS runtime-files
+ENV PYTHONDONTWRITEBYTECODE=1
 RUN apt-get update && apt-get -y upgrade \
- && rm -rf /var/lib/apt/lists/* /var/log/apt/* \
- && rm -f /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
  && groupadd --gid 10001 capture \
  && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --home-dir /nonexistent --shell /usr/sbin/nologin capture \
  && chage --lastday 2026-11-30 capture \
- && rm -f /etc/shadow-
+ && dpkg --purge mount apt libapt-pkg7.0 sqv debian-archive-keyring \
+         libhogweed6t64 libnettle8t64 libseccomp2 liblz4-1 libxxhash0 \
+         adduser passwd libsemanage2 libsemanage-common libsepol2 \
+ && test -z "$(dpkg --audit)" \
+ && test "$(id -u capture):$(id -g capture)" = "10001:10001" \
+ && rm -rf /var/lib/apt/lists/* /var/log/apt/* \
+ && rm -f /etc/shadow- /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 COPY --from=sqlite-build /build/libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0
 COPY --from=sqlite-build /build/_sqlite3.*.so /usr/local/lib/python3.13/lib-dynload/
 COPY --from=media-build /build/ffmpeg /build/ffprobe /usr/local/bin/
@@ -60,6 +58,20 @@ RUN python -m pip install --no-compile --no-cache-dir --disable-pip-version-chec
  && python -m pip check \
  && python -m pip uninstall --yes pip \
  && rm -r /usr/local/lib/python3.13/ensurepip
+# Copy the complete package-managed filesystem and metadata after the purge.
+# The shipped OCI layers then contain only the installed runtime payload.
+FROM scratch AS runtime
+COPY --from=runtime-files / /
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.title="Zoom Capture" \
+      org.opencontainers.image.source="https://github.com/payown/Zoom-Capture" \
+      org.opencontainers.image.base.name="docker.io/library/python:3.13.18-slim-trixie" \
+      org.opencontainers.image.revision=${VCS_REF}
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
+    PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    ZOOM_CAPTURE_CONTAINER=1 ZOOM_CAPTURE_STATE_DIR=/data/state \
+    ZOOM_CAPTURE_REVISION=${VCS_REF}
+WORKDIR /app
 COPY *.py ./
 COPY templates/ templates/
 COPY static/ static/
