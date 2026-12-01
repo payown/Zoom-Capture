@@ -3,6 +3,24 @@
 {% block scripts %}<script src="/static/js/jobs.js" defer></script>{% endblock %}
 {% block content %}
 <h1>Dashboard</h1>
+<section class="panel"><h2>Service health</h2>
+<dl><dt>Dashboard and local database</dt><dd>Responding</dd>
+<dt>Local archive directory</dt><dd>{{ "Accessible to the service" if archive_available else "Unconfigured or unavailable" }}</dd>
+<dt>Zoom account health</dt><dd>Review the last run or use Test connection in Accounts.</dd></dl></section>
+<section class="panel"><h2>Dropbox archive</h2>
+{% if dropbox_report %}
+<p>Dropbox uploads {{ "enabled" if dropbox_enabled else "paused" }}. {{ dropbox_report.downloaded }} recordings downloaded from Zoom,
+{{ dropbox_report.local_verified }} verified locally, {{ dropbox_report.counts.get("queued",0) }} queued,
+{{ dropbox_report.counts.get("uploading",0) }} uploading, {{ dropbox_report.counts.get("awaiting_verification",0) }} awaiting remote verification,
+and {{ dropbox_report.counts.get("verified",0) }} verified in Dropbox.</p>
+<p>{{ dropbox_report.counts.get("upload_failed",0) }} failed uploads,
+{{ dropbox_report.counts.get("verification_failed",0) }} failed verifications and
+{{ dropbox_report.counts.get("action_required",0) }} items requiring administrator action.
+Pending upload size {{ dropbox_report.pending_bytes|filesizeformat(true) }}.</p>
+{% if dropbox_report.storage_low %}<p>Local archive storage is low. New downloads need more free space.</p>{% endif %}
+{% if dropbox_report.connection_warning %}<p>{{ dropbox_report.connection_warning }}</p>{% endif %}
+{% else %}<p>Dropbox disconnected. Recordings use the configured local archive.</p>{% endif %}
+<a href="/dropbox">Dropbox connection, upload queue and verification</a></section>
 <section class="panel"><h2>Scheduling</h2><dl class="metrics">
 <div><dt>Scheduler</dt><dd id="schedulerHealth">{{ "Active" if status.scheduler_active else "Stopped or unavailable" }}</dd></div>
 <div><dt>Next scheduled run</dt><dd id="nextRun">{{ status.next_run_time or "None scheduled" }}</dd></div>

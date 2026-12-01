@@ -39,6 +39,7 @@ from scheduler import SchedulerService
 from stats_manager import StatsManager, DEFAULT_DB_PATH
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
 from runtime_secrets import bootstrap_token, signing_key
+from dropbox_dashboard import dropbox_web
 
 web = Blueprint("web", __name__)
 
@@ -70,6 +71,17 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False, o
     config.ensure_config_exists()
     config.verify_database(bind=True)
     app = Flask(__name__)
+    trusted_hosts = [h.strip() for h in os.environ.get("ZOOM_CAPTURE_TRUSTED_HOSTS", "").split(",") if h.strip()]
+    if any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", h) for h in trusted_hosts):
+        raise ConfigError("ZOOM_CAPTURE_TRUSTED_HOSTS must contain exact hostnames without schemes, ports or wildcards.")
+    tunnel_peer = os.environ.get("ZOOM_CAPTURE_TUNNEL_PEER")
+    if tunnel_peer:
+        try:
+            tunnel_peer = str(ipaddress.ip_address(tunnel_peer))
+        except ValueError:
+            raise ConfigError("ZOOM_CAPTURE_TUNNEL_PEER must be one literal private bridge gateway address.") from None
+        if not ipaddress.ip_address(tunnel_peer).is_private or ipaddress.ip_address(tunnel_peer).is_unspecified:
+            raise ConfigError("ZOOM_CAPTURE_TUNNEL_PEER must identify a private bridge gateway.")
     app.config.update(
         SECRET_KEY=secret_key or signing_key(config_path.parent),
         STATE_DIR=config_path.parent,
@@ -81,6 +93,9 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False, o
         SESSION_REFRESH_EACH_REQUEST=False,
         MAX_CONTENT_LENGTH=64 * 1024,
         TESTING=testing,
+        TUNNEL_PEER=tunnel_peer,
+        TRUSTED_HOSTS=(["localhost", "127.0.0.1", "[::1]", *trusted_hosts]
+                       if trusted_hosts or os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1" else None),
     )
     app.session_interface = TransportSessionInterface()
     stats = StatsManager(
@@ -95,6 +110,7 @@ def create_app(config_path=None, db_path=None, secret_key=None, testing=False, o
         scheduler_service=SchedulerService(config, stats_manager=stats, offline=offline),
     )
     app.register_blueprint(web)
+    app.register_blueprint(dropbox_web)
     limiter.init_app(app)
     return app
 
@@ -143,7 +159,9 @@ def protect_request():
         else request.host.split(":")[0]
     )
     if not request.is_secure and (
-        not _is_loopback(request.remote_addr or "")
+        (not _is_loopback(request.remote_addr or "") and not (
+            current_app.config["TUNNEL_PEER"] and request.remote_addr == current_app.config["TUNNEL_PEER"]
+        ))
         or (hostname != "localhost" and not _is_loopback(hostname))
     ):
         return jsonify(error="Remote dashboard access requires HTTPS."), 403
@@ -201,7 +219,9 @@ def protect_request():
         if request.is_json and not isinstance(request.get_json(silent=True), dict):
             return jsonify(error="Expected a JSON object."), 400
         if current_app.config["OFFLINE_INSPECTION"] and request.endpoint in {
-            "web.api_test_account", "web.api_manual_run", "web.api_start_scheduler"
+            "web.api_test_account", "web.api_manual_run", "web.api_start_scheduler",
+            "dropbox.authorization", "dropbox.connect", "dropbox.test_connection",
+            "dropbox.retry", "dropbox.reconcile", "dropbox.retry_ambiguous",
         }:
             return jsonify(error="Offline inspection is active. Restart with serve to enable provider operations."), 409
 
@@ -388,10 +408,14 @@ def dashboard():
     accounts = config_manager.get_accounts()
     root = config_manager.get_settings().get("base_archive_path")
     archive_stats = scheduler_service.archive.summary(root) if root else None
+    dropbox = config_manager.get_dropbox()
     return render_template(
         "dashboard.html",
         status=status,
         archive_stats=archive_stats,
+        dropbox_enabled=dropbox["enabled"],
+        dropbox_report=scheduler_service.dropbox.status() if dropbox["connected"] else None,
+        archive_available=bool(root and Path(root).is_dir() and os.access(root, os.R_OK | os.W_OK | os.X_OK)),
         enabled_count=sum(bool(a.get("enabled")) for a in accounts),
         total_count=len(accounts),
         coverage_page=coverage_page_number(),

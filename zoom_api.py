@@ -247,6 +247,8 @@ class ZoomClient(ZoomTransport):
         stage = Path(dest_path)
         if not re.fullmatch(r"\.zc-[0-9a-f]{20}-[0-9a-f]{32}\.part", stage.name):
             raise ValueError("A private archive stage is required")
+        from file_manager import require_download_space
+        require_download_space(stage.parent, expected_size)
         initial = self._media_host(download_url)
         current = download_url
         refresh = True
@@ -312,7 +314,9 @@ class ZoomClient(ZoomTransport):
                         if expected_size is not None and declared != expected_size:
                             raise ZoomAPIError("Recording response length conflicts with the Zoom file size.")
                     ceiling = expected_size if expected_size is not None else declared
+                    require_download_space(stage.parent, ceiling)
                     received = 0
+                    space_check_at = 8 * 1024**2
                     # The file object owns the descriptor from creation until context exit.
                     with open(
                         stage, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
@@ -322,6 +326,9 @@ class ZoomClient(ZoomTransport):
                                 received += len(chunk)
                                 if ceiling is not None and received > ceiling:
                                     raise ZoomAPIError("Recording response exceeds its expected byte count.")
+                                if received >= space_check_at:
+                                    require_download_space(stage.parent)
+                                    space_check_at = received + 8 * 1024**2
                                 output.write(chunk)
                         if ceiling is not None and received != ceiling:
                             raise ZoomAPIError("Recording response ended before its expected byte count.")

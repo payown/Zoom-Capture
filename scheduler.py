@@ -1,8 +1,10 @@
 """Per-host UTC discovery and recoverable delivery of Zoom cloud recording audio."""
 
 import copy
+import logging
 import os
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -12,6 +14,7 @@ from pathlib import Path
 from filelock import Timeout
 from archive_store import ArchiveStore
 from discovery_state import DiscoveryState
+from dropbox_archive import DropboxArchive
 from file_manager import FileValidationError
 from stats_collector import StatsCollector
 from worker_runtime import WorkerRuntime, now_utc
@@ -77,6 +80,39 @@ class SchedulerService(WorkerRuntime):
         super().__init__(config_manager, db, maintenance=maintenance, offline=offline)
         self.discovery = DiscoveryState(self.ledger)
         self.archive = ArchiveStore(db)
+        self.dropbox = DropboxArchive(config_manager, self.ledger, self.archive)
+        self._dropbox_worker = None
+        self._dropbox_next = 0
+
+    def _tick(self):
+        super()._tick()
+        if self._offline or time.monotonic() < self._dropbox_next:
+            return
+        self._dropbox_next = time.monotonic() + 5
+        options = getattr(self._config, "get_dropbox", None)
+        if options is None or not self.ledger.clock()["enabled"] or not options()["enabled"]:
+            return
+        with self._workers_lock:
+            if self._closing or (self._dropbox_worker and self._dropbox_worker.is_alive()):
+                return
+            thread = threading.Thread(target=self._dropbox_pass, name="dropbox-archive", daemon=False)
+            self._dropbox_worker = thread
+            self._workers.add(thread)
+            try:
+                thread.start()
+            except BaseException:
+                self._workers.discard(thread)
+                raise
+
+    def _dropbox_pass(self):
+        try:
+            self.dropbox.run_once()
+        except Exception as exc:
+            # Provider messages, paths, request bodies and credentials are private.
+            logging.getLogger(__name__).error("Dropbox archive pass failed (%s)", type(exc).__name__)
+        finally:
+            with self._workers_lock:
+                self._workers.discard(threading.current_thread())
 
     def get_status(self, job_id=None, coverage_offset=0):
         result = super().get_status(job_id)

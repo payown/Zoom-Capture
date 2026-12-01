@@ -1,0 +1,35 @@
+<dl>
+<dt>Recordings downloaded from Zoom</dt><dd>{{ report.downloaded }}</dd>
+<dt>Locally verified recordings</dt><dd>{{ report.local_verified }}</dd>
+<dt>Pending upload bytes</dt><dd>{{ report.pending_bytes|filesizeformat(true) }}</dd>
+<dt>Local archive filesystem used</dt><dd>{{ report.local_used|filesizeformat(true) if report.local_used is not none else 'Unavailable' }}</dd>
+<dt>Local archive filesystem free</dt><dd>{{ report.local_free|filesizeformat(true) if report.local_free is not none else 'Unavailable' }}</dd>
+<dt>Last successful Dropbox connection</dt><dd>{{ (report.last_connection|utc_epoch).strftime('%Y-%m-%d %H:%M UTC') if report.last_connection else 'No successful connection recorded' }}</dd>
+<dt>Last successful Dropbox verification</dt><dd>{{ (report.last_upload|utc_epoch).strftime('%Y-%m-%d %H:%M UTC') if report.last_upload else 'No successful upload recorded' }}</dd>
+{% for state,label in [('queued','Awaiting Dropbox upload'),('uploading','Uploading to Dropbox'),('awaiting_verification','Awaiting remote verification'),('verified','Verified in Dropbox'),('upload_failed','Failed Dropbox uploads'),('verification_failed','Failed remote verification'),('action_required','Administrator action required'),('moved','Moved remote files')] %}
+<dt>{{ label }}</dt><dd>{{ report.counts.get(state, 0) }}</dd>
+{% endfor %}
+</dl>
+{% if report.pending_bytes %}<p>Upload backlog present. Retain the local archive and check available space.</p>{% endif %}
+{% if report.storage_low %}<p>Local staging space is low. Restore capacity before starting additional downloads.</p>{% endif %}
+{% if report.connection_warning %}<p>{{ report.connection_warning }}</p>{% endif %}
+{% if report.inventory_error %}<p>{{ report.inventory_error }}</p>{% endif %}
+{% if report.unknown_remote is none %}<p>Dropbox folder inventory has not completed.</p>{% endif %}
+{% if report.unknown_remote %}<p>Folder inventory found Dropbox entries without a recording identity. Review them separately in Dropbox. Count: {{ report.unknown_remote }}.</p>{% endif %}
+{% if report.rows %}
+<h3>Recent queue items and discrepancies</h3>
+<ul>{% for row in report.rows %}<li><strong>{{ row.destination }}</strong> — {{ row.status|replace('_', ' ') }}. {{ row.bytes|filesizeformat(true) }}.
+{% if row.observed_path %}Observed Dropbox path {{ row.observed_path }}.{% endif %}
+{% if row.error %}{{ row.error }}{% endif %}{% if row.retry_at and not row.ambiguous %} Next check after {{ (row.retry_at|utc_epoch).strftime('%Y-%m-%d %H:%M UTC') }}.{% endif %}
+{% if row.ambiguous %}<form class="ambiguousUpload" method="post" action="/api/dropbox/retry-ambiguous">
+<fieldset><legend>Decide whether to upload {{ row.destination }} again</legend>
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="object_key" value="{{ row.object_key }}">
+<label><input type="checkbox" name="confirm" required> I checked moved and deleted files and authorize another copy of this recording.</label>
+<button {% if config.OFFLINE_INSPECTION %}disabled{% endif %}>Authorize this upload again</button></fieldset></form>{% endif %}
+</li>{% endfor %}</ul>
+{% else %}<p>No upload queue items to display.</p>{% endif %}
+{% if page_number > 1 or page_number * 100 < report.total_rows %}
+<div role="navigation" aria-label="Upload queue pages">
+{% if page_number > 1 %}<a href="/dropbox?page={{ page_number - 1 }}#queueHeading">Previous 100 uploads</a>{% endif %}
+{% if page_number * 100 < report.total_rows %}<a href="/dropbox?page={{ page_number + 1 }}#queueHeading">Next 100 uploads</a>{% endif %}
+</div>{% endif %}

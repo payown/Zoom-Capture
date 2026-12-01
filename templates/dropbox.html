@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Dropbox archive · Zoom Capture{% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='js/dropbox.js') }}"></script>{% endblock %}
+{% block content %}
+<h1>Dropbox archive</h1>
+<p>Zoom Capture keeps recordings in the local archive by default. Dropbox receives verified copies when uploads are enabled.</p>
+<div id="dropboxControls" data-revision="{{ dropbox.revision }}">
+<section class="panel" aria-labelledby="connectionHeading"><h2 id="connectionHeading">Connection</h2>
+<p id="connectionState">{{ "Connected" if dropbox.connected else "Disconnected" }}</p>
+<p>Use a scoped Dropbox app with public clients enabled. Choose App Folder for a dedicated folder under Apps, or Full Dropbox for an existing folder elsewhere in your account. Enable account_info.read, files.metadata.read and files.content.write.</p>
+<form id="prepareDropbox" method="post" action="/api/dropbox/authorization">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label for="dropboxKey">Dropbox app key</label>
+<input id="dropboxKey" name="app_key" required maxlength="128" value="{{ dropbox.app_key }}" autocomplete="off" aria-describedby="keyHint">
+<p id="keyHint">Use the app key on the Dropbox app’s Settings tab. Keep the app secret in Dropbox.</p>
+<button {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Prepare authorization</button></form>
+<div id="authorizationSteps" hidden>
+<p><a id="authorizeDropbox" target="_blank" rel="noopener noreferrer">Authorize in Dropbox (opens a new tab)</a>. Copy the one-time code from Dropbox, then return here within ten minutes.</p>
+<form id="connectDropbox" method="post" action="/api/dropbox/connect">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label for="dropboxCode">One-time Dropbox authorization code</label>
+<input type="password" id="dropboxCode" name="code" autocomplete="off" maxlength="2048" required>
+<button>Complete connection</button></form></div>
+<button id="disconnectDropbox" type="button" class="secondary" {% if not dropbox.connected %}disabled{% endif %}>Disconnect Dropbox and pause uploads</button>
+</section>
+<section class="panel" aria-labelledby="policyHeading"><h2 id="policyHeading">Destination and local retention</h2>
+<form id="dropboxSettings" method="post" action="/api/dropbox/settings">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label for="dropboxRoot">Dropbox archive folder</label>
+<input id="dropboxRoot" name="root" value="{{ dropbox.root }}" maxlength="1000" aria-describedby="rootHint">
+<p id="rootHint">Enter an existing folder beginning with /, for example /Recordings. Leave blank for the root of the app’s permitted space. New queue entries use this destination.</p>
+<p><button id="testDropbox" class="secondary" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Check connection, folder and space</button></p>
+<p><button id="writeDropbox" class="secondary" type="button" aria-describedby="writeHint" {% if config.OFFLINE_INSPECTION %}disabled{% endif %}>Verify write access with a test file</button>
+<span id="writeHint">This creates a small test file in the selected folder. You may remove it yourself.</span></p>
+<label class="choice"><input name="enabled" type="checkbox" {% if dropbox.enabled %}checked{% endif %}> Enable Dropbox uploads</label>
+<label for="retentionMode">Verified local recording copies</label>
+<select id="retentionMode" name="retention">
+{% for value,label in [('keep','Keep all verified local recordings'),('days','Keep for a number of days after Dropbox verification'),('immediate','Remove after Dropbox verification'),('disabled','Disable automatic local cleanup')] %}
+<option value="{{ value }}"{% if dropbox.retention == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+<p><label for="dropboxDays">Days to keep after verification</label>
+<input type="number" min="1" max="3650" id="dropboxDays" name="retention_days" required value="{{ dropbox.retention_days }}"></p>
+<p><label class="choice"><input type="checkbox" name="delete_authorized" aria-describedby="deletionHint"> I authorize automatic removal of eligible verified local recording copies</label>
+<span id="deletionHint">Confirm this choice each time you save a deletion policy. Keep an independent backup.</span></p>
+<button>Save Dropbox settings</button></form></section>
+</div>
+<section class="panel" aria-labelledby="queueHeading"><h2 id="queueHeading">Upload queue and verification</h2>
+<div class="actions">
+<button type="button" id="refreshDropbox" class="secondary">Refresh status</button>
+<label><input type="checkbox" id="followDropbox"> Announce queue changes every 15 seconds</label>
+</div>
+<div id="dropboxReport" data-page="{{ page_number }}" data-pending="{{ report.pending_bytes }}" data-counts="{{ report.counts|tojson|forceescape }}">{% include "_dropbox_report.html" %}</div>
+<div class="actions"><button id="retryDropbox" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Retry failed uploads</button>
+<button id="reconcileDropbox" type="button" class="secondary" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Check Dropbox receipts and folder inventory</button></div>
+</section>
+{% endblock %}

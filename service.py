@@ -4,27 +4,44 @@ import argparse
 import logging
 import os
 import signal
+from contextlib import nullcontext
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 
-def serve_dashboard(app):
-    from waitress import create_server
-
+def dashboard_server_options():
     options = {
-        "host": "127.0.0.1",
+        "host": "0.0.0.0" if os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1" else "127.0.0.1",
         "port": int(os.environ.get("ZOOM_CAPTURE_PORT", "5000")),
         "max_request_body_size": 65536,
         "expose_tracebacks": False,
     }
-    if os.environ.get("ZOOM_CAPTURE_TRUST_LOCAL_PROXY") == "1":
+    proxy = os.environ.get("ZOOM_CAPTURE_TRUSTED_PROXY")
+    if proxy:
+        from ipaddress import ip_address
+        try:
+            address = ip_address(proxy)
+            if address.is_unspecified or address.is_multicast:
+                raise ValueError
+            proxy = str(address)
+        except ValueError:
+            raise ValueError("ZOOM_CAPTURE_TRUSTED_PROXY must identify one proxy by its literal IP address.") from None
+    elif os.environ.get("ZOOM_CAPTURE_TRUST_LOCAL_PROXY") == "1":
+        proxy = "127.0.0.1"
+    if proxy:
         options.update(
-            trusted_proxy="127.0.0.1",
+            trusted_proxy=proxy,
             trusted_proxy_count=1,
             trusted_proxy_headers={"x-forwarded-proto", "x-forwarded-for"},
         )
-    server = create_server(app, **options)
+    return options
+
+
+def serve_dashboard(app):
+    from waitress import create_server
+
+    server = create_server(app, **dashboard_server_options())
     scheduler = app.extensions["scheduler_service"]
     try:
         scheduler.start_service()
@@ -75,7 +92,10 @@ def main(argv=None):
             "Provide --destination only with backup-state, and supply it for every backup-state operation."
         )
     if args.command == "check-runtime":
-        from runtime_check import main as check_runtime
+        if os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1":
+            from container_runtime import check_runtime
+        else:
+            from runtime_check import main as check_runtime
 
         parser.exit(check_runtime())
     directory = args.state_dir.resolve(strict=True)
@@ -131,6 +151,7 @@ def main(argv=None):
         config.verify_database()
         config.ensure_config_exists()
         config.get_accounts()
+        config.get_dropbox(secrets=True)
         signing_key(directory)
         print("Configuration and credential keys verified.")
         return
@@ -196,14 +217,36 @@ def main(argv=None):
     try:
         old_mask = os.umask(0o077)
         try:
-            app = create_app(
-                config_path=config_path,
-                db_path=directory / "zoom_capture.db",
-                offline=args.command == "serve-paused",
-            )
-            if args.command == "serve-paused":
-                app.extensions["scheduler_service"].stop()
-            serve_dashboard(app)
+            container = os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1"
+            if container:
+                from container_runtime import bind_archive, own_storage, qualify
+                from runtime_secrets import encryption_key
+
+            with own_storage(directory) if container else nullcontext():
+                if container:
+                    # Binding inside create_app safely transitions a pre-upgrade journal.
+                    report = qualify(inspect_installation=False)
+                    if report["blockers"]:
+                        parser.error("Unsupported container runtime: " + ", ".join(report["blockers"]))
+                    if report["staging_tls_disposition"]:
+                        logging.warning("Runtime has a staging-only TLS advisory disposition. Run check-runtime before production acceptance.")
+                    if (config_path.is_file() and config.get_auth() and "FLASK_SECRET_KEY" not in os.environ
+                            and not (directory / ".zoom-capture-secrets" / "session.key").is_file()):
+                        parser.error("The enrolled installation is missing its signing key. Restore the matching backup.")
+                app = create_app(
+                    config_path=config_path,
+                    db_path=directory / "zoom_capture.db",
+                    offline=args.command == "serve-paused",
+                )
+                if container:
+                    encryption_key(directory)
+                    app.extensions["scheduler_service"].archive._root("/data/archive")
+                    bind_archive(config.load()["installation_id"])
+                if args.command == "serve-paused":
+                    app.extensions["scheduler_service"].stop()
+                serve_dashboard(app)
+        except KeyboardInterrupt:
+            pass
         finally:
             os.umask(old_mask)
     finally:
@@ -212,8 +255,9 @@ def main(argv=None):
 
 if __name__ == "__main__":
     from config_manager import ConfigError
+    from container_runtime import ContainerError
 
     try:
         main()
-    except ConfigError as error:
+    except (ConfigError, ContainerError) as error:
         raise SystemExit(str(error)) from None

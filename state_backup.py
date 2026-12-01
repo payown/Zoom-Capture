@@ -96,6 +96,7 @@ def backup_manifest(directory, *, seal):
     manager = ConfigManager(directory / "config.json")
     manager.verify_database(offline_snapshot=True)
     manager.get_accounts()  # Also verify the effective decryption key against encrypted accounts.
+    manager.get_dropbox(secrets=True)
     if seal:
         # An existing seal can only be verified, never silently replaced.
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

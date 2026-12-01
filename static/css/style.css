@@ -38,6 +38,7 @@ legend { font-weight:650; padding-inline:.3rem; }
 .panel > :first-child,.card > :first-child { margin-top:0; }
 dialog { width:min(38rem,94vw); max-height:90vh; color:inherit; margin:auto; }
 dialog::backdrop { background:rgb(12 32 38/.64); }
+dialog #secretHint, dialog #hostIds, #deleteDialog p:not([role]) { color:#162a31; background-color:white; }
 .metrics { align-items:stretch; margin:.5rem 0; } .metrics>div { flex:1 1 9rem; padding:.7rem 1rem; border-left:3px solid #8cb7b0; }
 dt { color:#37545a; font-weight:600; } dd { margin:0; } .metrics dd { font-size:1.3rem; font-weight:650; }
 table { border-collapse:collapse; width:100%; margin:.5rem 0; } table caption { text-align:left; font-weight:650; margin:.35rem 0; }

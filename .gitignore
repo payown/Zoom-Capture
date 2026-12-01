@@ -2,6 +2,8 @@
 config.json
 config.json.lock
 .env
+deployment.env
+zoom-capture-snapshot.json
 
 # SQLite database
 *.db

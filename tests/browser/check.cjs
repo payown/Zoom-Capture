@@ -15,8 +15,12 @@ const externalRequests = [];
 const pageErrors = [];
 
 function startFixture() {
-  const backend = spawn(process.env.BROWSER_TEST_PYTHON || process.env.PYTHON || "python",
-    ["-I", "-B", "-u", path.join(__dirname, "fixture.py")],
+  const image = process.env.BROWSER_TEST_IMAGE;
+  const command = image ? "docker" : process.env.BROWSER_TEST_PYTHON || process.env.PYTHON || "python";
+  const args = image ? ["run", "--rm", "-i", "--network", "host", "--entrypoint", "python",
+    "--mount", `type=bind,src=${__dirname},dst=/app/tests/browser,readonly`, image,
+    "-I", "-B", "-u", "/app/tests/browser/fixture.py"] : ["-I", "-B", "-u", path.join(__dirname, "fixture.py")];
+  const backend = spawn(command, args,
     { cwd: root, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   const stopped = new Promise(resolve => backend.once("close", resolve));
   const ready = new Promise((resolve, reject) => {
@@ -116,7 +120,8 @@ async function main() {
     await page.waitForURL(origin + "/");
 
     for (const [url,name] of [["/","Dashboard"],["/accounts","Accounts"],["/settings","Settings"],
-      ["/manual-run","Manual Run"],["/logs","Logs"],["/stats","Statistics"],["/archive","Archive"]]) {
+      ["/manual-run","Manual Run"],["/logs","Logs"],["/stats","Statistics"],["/archive","Archive"],
+      ["/dropbox","Dropbox archive"]]) {
       await go(url);
       assert.equal(await page.locator('nav [aria-current="page"]').count(),1);
       if (url === "/stats") {
@@ -125,6 +130,14 @@ async function main() {
         await hasText(page,"#appliedScope","UTC");
       }
       await scan(page,name);
+      if (url === "/dropbox") {
+        await page.getByLabel("Dropbox app key").fill("fixtureappkey");
+        await page.getByRole("button",{name:"Prepare authorization"}).press("Enter");
+        await page.getByLabel("One-time Dropbox authorization code").waitFor();
+        const link = new URL(await page.locator("#authorizeDropbox").getAttribute("href"));
+        assert.equal(link.origin + link.pathname, "https://www.dropbox.com/oauth2/authorize");
+        await scan(page, "Dropbox authorization");
+      }
       if (url === "/accounts") {
         const tester = page.getByRole("button",{name:"Test connection for First fixture"});
         const row = page.getByRole("row").filter({has:tester});
@@ -152,6 +165,22 @@ async function main() {
           await dialog.waitFor();
           await page.waitForFunction(() => document.activeElement.closest("dialog[open]"));
           await scan(page,"Accounts / " + label.split(" ")[0] + " dialog");
+          const selectors = label.startsWith("Edit") ? ["#secretHint", "#hostIds"] :
+            label.startsWith("Delete") ? ["#deleteName"] : [];
+          for (const selector of selectors) {
+            const contrast = await dialog.locator(selector).evaluate(node => {
+              const rgb = css => css.match(/[\d.]+/g).slice(0,3).map(Number).map(c => {
+                const value = c / 255;
+                return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+              }).reduce((sum, value, i) => sum + value * [.2126,.7152,.0722][i], 0);
+              let surface = node;
+              while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+              const fg = rgb(getComputedStyle(node).color), bg = rgb(getComputedStyle(surface).backgroundColor);
+              return (Math.max(fg,bg) + .05) / (Math.min(fg,bg) + .05);
+            });
+            assert.ok(contrast >= 4.5, selector + " text contrast below 4.5:1");
+            console.log(selector + " computed foreground/background contrast " + contrast.toFixed(2) + ":1");
+          }
           if (label === "Add Account") {
             await dialog.getByRole("button",{name:"Save",exact:true}).press("Enter");
             await hasText(page,'#accountFormError[role="alert"]',".+");

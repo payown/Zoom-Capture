@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from file_manager import (ArchivePathError, FileManager, FileValidationError,
-                          checked_path, checked_root, checksum, is_alias, sync_directory)
+                          checked_path, checked_root, checksum, is_alias, require_download_space, sync_directory)
 
 
 SCHEMA = """
@@ -465,7 +465,10 @@ class ArchiveStore:
                 return self._adopt(root, row, dest, old)
 
     def _recover_identity(self, root, key):
-        existing = self._recover(root, self._row(root, key))
+        row = self._row(root, key)
+        if row["status"] == "cloud_only":
+            return None
+        existing = self._recover(root, row)
         if existing:
             return existing
         row = self._row(root, key)
@@ -489,7 +492,7 @@ class ArchiveStore:
                 else:
                     # A changed source supersedes historical receipts at every previously used root.
                     conn.execute("""UPDATE archive_objects SET status='retry',error='Source size changed',
-                        retry_at=0 WHERE object_key=? AND status='verified' AND size<>?""", (key, expected_size))
+                        retry_at=0 WHERE object_key=? AND status IN ('verified','cloud_only') AND size<>?""", (key, expected_size))
                     conn.execute("""UPDATE archive_objects SET expected_size=?
                         WHERE object_key=? AND expected_size IS NOT ?""", (expected_size, key, expected_size))
                 conn.execute("""INSERT INTO archive_objects
@@ -497,6 +500,10 @@ class ArchiveStore:
                     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(root,object_key)
                     DO UPDATE SET expected_size=excluded.expected_size,topic=excluded.topic""",
                     (self._root_name(root), key, *ids, recorded_date.isoformat(), topic, expected_size))
+                retained = conn.execute("SELECT status FROM archive_objects WHERE root=? AND object_key=?",
+                                        (self._root_name(root), key)).fetchone()
+                if retained[0] == "cloud_only":
+                    return "cloud_only", None
             existing = self._recover_identity(root, key)
             if existing:
                 if expected_size is None or expected_size == existing.stat().st_size:
@@ -506,6 +513,7 @@ class ArchiveStore:
             row = self._row(root, key)
             if row["status"] == "unverified" and not expected_size:
                 raise FileValidationError(row["error"])
+            require_download_space(root, expected_size)
             manager = FileManager(str(root))
             legacy = manager.get_target_path(recorded_date, account_name, topic)
             destination = legacy.with_name(f"{legacy.stem}-{key[:20]}.m4a")
@@ -610,7 +618,7 @@ class ArchiveStore:
     def retry_dates(self, archive_root, account_id, host_id):
         with self._db() as conn:
             rows = conn.execute("""SELECT DISTINCT recorded_date FROM archive_objects WHERE root=?
-                AND account_id=? AND host_id=? AND status<>'verified' AND COALESCE(retry_at,0)<=?
+                AND account_id=? AND host_id=? AND status NOT IN ('verified','cloud_only') AND COALESCE(retry_at,0)<=?
                 ORDER BY recorded_date""", (self._root_name(archive_root), account_id, host_id, time.time()))
             return [date.fromisoformat(r[0]) for r in rows]
 
@@ -737,7 +745,7 @@ class ArchiveStore:
             scanned = conn.execute("SELECT scanned FROM archive_roots WHERE root=?", (name,)).fetchone()
             physical = conn.execute("SELECT count(*) FROM archive_inventory WHERE root=?", (name,)).fetchone()[0]
             candidates = conn.execute("SELECT count(*) FROM archive_candidates WHERE root=?", (name,)).fetchone()[0]
-            pending = conn.execute("SELECT count(*) FROM archive_objects WHERE root=? AND status<>'verified'",
+            pending = conn.execute("SELECT count(*) FROM archive_objects WHERE root=? AND status NOT IN ('verified','cloud_only')",
                                    (name,)).fetchone()[0]
         return dict(total_files=row[0], total_size_bytes=row[1], total_size_human=FileManager.human_readable_size(row[1]),
                     date_folders=row[2], oldest_date=row[3], newest_date=row[4], legacy_count=legacy,

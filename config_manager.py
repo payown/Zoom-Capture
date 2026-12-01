@@ -47,6 +47,40 @@ class AccountNameConflict(ConfigError):
     """Another configured account already owns the requested display name."""
 
 
+DROPBOX_DEFAULTS = {
+    "enabled": False, "root": "", "app_key": "", "account_id": "",
+    "retention": "keep", "retention_days": 30, "delete_authorized": False,
+    "revision": "", "refresh_token": "", "oauth_verifier": "",
+    "oauth_owner": "", "oauth_expiry": 0,
+}
+DROPBOX_PRIVATE = {"refresh_token", "oauth_verifier", "oauth_owner", "oauth_expiry"}
+
+
+def validate_dropbox_folder(value):
+    from dropbox_api import DropboxError, validate_root
+
+    try:
+        return validate_root(value)
+    except (DropboxError, UnicodeError):
+        raise ConfigError("Enter an absolute Dropbox folder with ordinary path components, or leave it empty for the app root.") from None
+
+
+def _validate_dropbox(values):
+    if not isinstance(values, dict) or set(values) - DROPBOX_DEFAULTS.keys():
+        raise ConfigError("Dropbox configuration is invalid. Restore a matching backup.")
+    data = DROPBOX_DEFAULTS | values
+    validate_dropbox_folder(data["root"])
+    if (
+        any(type(data[key]) is not type(default) for key, default in DROPBOX_DEFAULTS.items())
+        or data["retention"] not in ("keep", "disabled", "days", "immediate")
+        or not 1 <= data["retention_days"] <= 3650
+        or data["delete_authorized"] != (data["retention"] in ("immediate", "days"))
+        or (data["refresh_token"] and not (data["app_key"] and data["account_id"]))
+        or (data["enabled"] and not data["refresh_token"])
+    ):
+        raise ConfigError("Dropbox settings are incomplete. Review connection and retention or restore a matching backup.")
+
+
 def _check_name(accounts, name, current=None):
     if not isinstance(name, str) or not name.strip():
         raise ConfigError("Enter an account name.")
@@ -64,6 +98,7 @@ def _check_name(accounts, name, current=None):
 def _validate(config):
     if not isinstance(config, dict):
         raise ConfigError("Configuration must be a JSON object.")
+    _validate_dropbox(config.get("dropbox", {}))
     if not isinstance(config["accounts"], list) or not isinstance(
         config["downloaded_recordings"], list
     ):
@@ -120,6 +155,11 @@ def _validate(config):
 class ConfigManager:
     def __init__(self, config_path: Path = CONFIG_PATH, db_path=None):
         self._config_path = Path(config_path)
+        self._mounted_paths = (
+            {"base_archive_path": "/data/archive", "log_path": "/data/logs"}
+            if os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1"
+            and self._config_path == Path("/data/state/config.json") else {}
+        )
         self._database_path = Path(db_path) if db_path else self._config_path.with_name("zoom_capture.db")
         self._lock = FileLock(str(self._config_path) + ".lock", timeout=15)
         self._fernet = None
@@ -161,6 +201,7 @@ class ConfigManager:
 
     def _read(self):
         defaults = copy.deepcopy(DEFAULT_CONFIG)
+        defaults.update(self._mounted_paths)
         defaults["timezone"] = get_localzone_name() or "UTC"
         if not self._config_path.exists():
             if self._database_path.exists() or (self._config_path.parent / ".zoom-capture-secrets" / "credentials.key").exists():
@@ -173,6 +214,7 @@ class ConfigManager:
                 raise ConfigError("Configuration must be an object.")
             config = defaults | raw
             _validate(config)
+            self._check_mounted_paths(config)
         except (ValueError, UnicodeError) as exc:
             raise ConfigError(
                 "Configuration is invalid. Repair it or restore a protected backup. "
@@ -180,8 +222,14 @@ class ConfigManager:
             ) from None
         return config
 
+    def _check_mounted_paths(self, config):
+        for field, path in self._mounted_paths.items():
+            if config[field] != path:
+                raise ConfigError(f"In Docker, {field} must be {path}. Configure its host directory in Compose.")
+
     def _write(self, config):
         _validate(config)
+        self._check_mounted_paths(config)
         fd, name = tempfile.mkstemp(dir=self._config_path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -201,6 +249,8 @@ class ConfigManager:
     def _encrypted(self, config):
         result = copy.deepcopy(config)
         # Check all existing ciphertext before generating any new key for legacy plaintext.
+        if "dropbox" in result:
+            self._dropbox_values(result["dropbox"], secrets=True)
         for acct in result["accounts"]:
             if acct["client_secret"].startswith("enc:"):
                 self._decrypt_account(acct)
@@ -210,7 +260,50 @@ class ConfigManager:
                 acct["client_secret"] = (
                     "enc:" + self._cipher().encrypt(value.encode()).decode()
                 )
+        for field in ("refresh_token", "oauth_verifier"):
+            value = result.get("dropbox", {}).get(field)
+            if value and not value.startswith("enc:"):
+                result["dropbox"][field] = "enc:" + self._cipher().encrypt(value.encode()).decode()
         return result
+
+    def _dropbox_values(self, stored, *, secrets):
+        data = DROPBOX_DEFAULTS | stored
+        data["connected"] = bool(data["refresh_token"])
+        if not secrets:
+            return {k: v for k, v in data.items() if k not in DROPBOX_PRIVATE}
+        for field in ("refresh_token", "oauth_verifier"):
+            value = data[field]
+            if value.startswith("enc:"):
+                try:
+                    data[field] = self._cipher(True).decrypt(value[4:].encode()).decode()
+                except (InvalidToken, UnicodeError):
+                    raise ConfigError("Cannot decrypt Dropbox credentials. Restore the matching encryption key.") from None
+        return data
+
+    def get_dropbox(self, *, secrets=False):
+        with self._lock:
+            return self._dropbox_values(self._read().get("dropbox", {}), secrets=secrets)
+
+    @contextmanager
+    def dropbox_cleanup_policy(self):
+        with self._lock:
+            yield self.get_dropbox(secrets=True)
+
+    def update_dropbox(self, updates, *, revision):
+        """Apply one authenticated edit only if the config has not changed meanwhile."""
+        with self._lock:
+            config = self._read()
+            old = DROPBOX_DEFAULTS | config.get("dropbox", {})
+            if revision != old["revision"]:
+                raise ConfigError("Dropbox settings changed. Reload the page and review them before trying again.")
+            if old["account_id"] and any(
+                field in updates and updates[field] != old[field] for field in ("app_key", "account_id")
+            ):
+                raise ConfigError("Reconnect the original Dropbox app and account associated with this archive.")
+            config["dropbox"] = old | updates | {"revision": uuid.uuid4().hex}
+            config["dropbox"]["root"] = validate_dropbox_folder(config["dropbox"]["root"])
+            self._write(self._encrypted(config))
+            return self._dropbox_values(config["dropbox"], secrets=False)
 
     def ensure_config_exists(self):
         with self._lock:
@@ -228,6 +321,7 @@ class ConfigManager:
                 config["accounts"]
                 or config["downloaded_recordings"]
                 or config.get("auth")
+                or config.get("dropbox", {}).get("account_id")
             )
             if identity is not None and (
                 not isinstance(identity, str)

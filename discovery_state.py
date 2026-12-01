@@ -276,7 +276,7 @@ class DiscoveryState:
                 SELECT meeting,file FROM provider_files WHERE account=? AND host=?
                 AND status<>'verified' AND retry_at<=?
                 UNION SELECT a.meeting_id,a.file_id FROM archive_objects a WHERE a.account_id=? AND a.host_id=?
-                AND a.root=? AND a.status<>'verified' AND coalesce(a.retry_at,0)<=?
+                AND a.root=? AND a.status NOT IN ('verified','cloud_only') AND coalesce(a.retry_at,0)<=?
                 AND NOT EXISTS(SELECT 1 FROM provider_files f WHERE f.account=a.account_id AND f.host=a.host_id
                     AND f.meeting=a.meeting_id AND f.file=a.file_id AND f.retry_at>?)""",
                     (account, host, instant, account, host, root_name, instant, instant),
@@ -315,18 +315,18 @@ class DiscoveryState:
                 WHERE f.account=? AND f.host=? AND f.status IN ('retry','ready')
                 AND EXISTS (SELECT 1 FROM archive_objects a WHERE a.root=? AND a.account_id=f.account
                     AND a.host_id=f.host AND a.meeting_id=f.meeting AND a.file_id=f.file
-                    AND a.status='verified')""",
+                    AND a.status IN ('verified','cloud_only'))""",
                 (account, host, root_name),
             )
             return list(
                 db.execute(
                     """SELECT f.meeting,f.file,
-                    CASE WHEN a.status IS NOT NULL AND a.status<>'verified' AND f.status='verified'
+                    CASE WHEN a.status IS NOT NULL AND a.status NOT IN ('verified','cloud_only') AND f.status='verified'
                          THEN 'retry' ELSE f.status END AS pending_status
                 FROM provider_files f LEFT JOIN archive_objects a ON a.root=? AND a.account_id=f.account
                     AND a.host_id=f.host AND a.meeting_id=f.meeting AND a.file_id=f.file
                 WHERE f.account=? AND f.host=? AND (? IS NULL OR f.meeting_day=?)
-                    AND (f.status<>'verified' OR a.status<>'verified')""",
+                    AND (f.status<>'verified' OR a.status NOT IN ('verified','cloud_only'))""",
                     (root_name, account, host, target, target),
                 )
             )

@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import shutil
 import stat
 import subprocess
 import unicodedata
@@ -16,6 +17,14 @@ class FileValidationError(ValueError):
 
 class ArchivePathError(OSError):
     """The configured storage or a path component is unsafe or unavailable."""
+
+
+STORAGE_RESERVE = 256 * 1024**2
+
+
+def require_download_space(directory, remaining=0):
+    if shutil.disk_usage(directory).free < STORAGE_RESERVE + max(0, remaining or 0):
+        raise ArchivePathError("New recording downloads are paused because local free space is low.")
 
 
 def is_alias(path):
