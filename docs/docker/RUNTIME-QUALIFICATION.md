@@ -25,11 +25,34 @@ The base digest, signed repository snapshot and locked wheels fix the dependency
 
 ## Rebuild evidence
 
-Each native CI job builds the same revision twice with `docker compose build --pull --no-cache` and distinct local image tags. A nonzero comparison fails that architecture's job. Its artifacts contain `rebuild-first.json` and `rebuild-second.json`, plus the two image configuration IDs and root filesystem layer digests in `rebuild-images.json`.
+Each native CI job invokes [the OCI export script](../../docker/export-oci.sh) twice for the same committed Git revision, using a fresh BuildKit builder with its own empty cache for each solve. CI imports each export into Docker and verifies that its image ID and filesystem layer IDs match the OCI configuration. Compose lifecycle tests, runtime checks and Trivy scans run against the first imported image. CI compares the two complete OCI archives byte for byte. The architecture job fails on any difference. `oci-first.json` and `oci-second.json` record SHA-256 values for the transfer tar, root index, platform manifest, config and layers. `rebuild-images.json` records the imported Docker IDs.
 
-The comparison covers bytes, ownership, permissions and link targets in the installed application and Python package directories. It also covers the Python executable, FFmpeg, ffprobe, native libraries mapped while loading SQLite and both TLS implementations, the system trust bundle, and installed Debian/Python package names and versions. It records SQLite's source identifier and FFmpeg's configuration. The builder passes the UTC epoch of the pinned package snapshot to compilation, skips pip bytecode generation and removes transient apt installation logs.
+A second comparison in `rebuild-first.json` and `rebuild-second.json` covers bytes, ownership, permissions and link targets in the installed application and Python package directories. It also covers the Python executable, FFmpeg, ffprobe, native libraries mapped while loading SQLite and both TLS implementations, the system trust bundle, and installed Debian/Python package names and versions. It records SQLite's source identifier and FFmpeg's configuration.
 
-A passing comparison establishes matching runtime contents for those two builds on the same architecture and hosted runner. OCI timestamps, attestations, layer compression and container configuration serialization can vary between builders. Git SHA tags identify the reviewed application source. An existing registry manifest digest identifies the published image bytes. For local distribution and rollback, preserve the tested image archive and verify its image ID on load. [Docker reproducible builds](https://docs.docker.com/build/ci/github-actions/reproducible-builds/) · [BuildKit reproducibility](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) · [Exact image preservation](UPDATES-AND-ROLLBACK.md)
+The canonical export pins the BuildKit engine to a multiarchitecture digest, takes the build context from Git, passes the UTC epoch of the Debian snapshot to the frontend and compiler, and rewrites exporter timestamps. It uses fixed gzip settings and normalizes the outer tar headers with GNU tar. The image build omits pip bytecode, transient package-install logs and the host-specific ldconfig auxiliary cache. Attestations and qualification evidence are separate from the canonical architecture payload. Ordinary Compose builds use the host's default exporter. Their IDs can differ. The manually published candidate also includes its release metadata and attestations and requires its own recorded registry digest. [Docker reproducible builds](https://docs.docker.com/build/ci/github-actions/reproducible-builds/) · [BuildKit reproducibility](https://github.com/moby/buildkit/blob/master/docs/build-repro.md) · [Native results](CONTAINER-TEST-RESULTS.md)
+
+## Export and transfer a canonical image
+
+On a native AMD64 or ARM64 Linux host with Git, Docker Buildx, jq, GNU tar and coreutils, check out the exact reviewed commit and choose a fresh directory outside the checkout. The script exports committed sources from HEAD. It pulls the pinned builder and upstream build inputs. Copy the resulting `zoom-capture.oci.tar` to the same architecture. Obtain the expected archive and config digests through the release record.
+
+```sh
+bash docker/export-oci.sh /path/to/new-export
+```
+
+On the destination host, set `EXPECTED_ARCHIVE_SHA256` to the 64-character hex digest and `EXPECTED_CONFIG_DIGEST` to the full `sha256:...` image config digest. In the directory holding the archive, verify the bytes and import them using Skopeo. Set the printed tag as `ZOOM_CAPTURE_IMAGE` in the deployment environment and start Compose with `--no-build`.
+
+```sh
+(
+  set -eu
+  printf '%s  zoom-capture.oci.tar\n' "$EXPECTED_ARCHIVE_SHA256" | sha256sum -c -
+  tag="zoom-capture:verified-${EXPECTED_CONFIG_DIGEST#sha256:}"
+  skopeo copy oci-archive:zoom-capture.oci.tar "docker-daemon:$tag"
+  test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$EXPECTED_CONFIG_DIGEST"
+  printf 'Verified %s\n' "$tag"
+)
+```
+
+The transfer archive is platform-specific. Preserve it with the deployment record for exact-image rollback. The operator guide also covers saving an already running Compose image. [Exact image preservation](UPDATES-AND-ROLLBACK.md) · [Skopeo transports](https://github.com/containers/image/blob/main/docs/containers-transports.5.md)
 
 ## Database and media qualification
 

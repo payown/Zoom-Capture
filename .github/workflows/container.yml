@@ -28,7 +28,16 @@ jobs:
         run: |
           docker compose config --quiet
           touch templates/context-probe.html static/js/context-probe.js context_probe.py
-          docker compose build --pull --no-cache zoom-capture
+          # Exercise the local checkout's .dockerignore separately from the Git-only release context.
+          printf 'FROM scratch\nCOPY . /\n' | docker buildx build -f - \
+            --output "type=local,dest=$RUNNER_TEMP/context-check" .
+          test -f "$RUNNER_TEMP/context-check/app.py"
+          test -z "$(find "$RUNNER_TEMP/context-check" -name '*context-probe*' -o -name context_probe.py)"
+          if ! command -v skopeo > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y skopeo
+          fi
+          bash tests/container/build_oci.sh first "$ZOOM_CAPTURE_IMAGE"
           docker image inspect "$ZOOM_CAPTURE_IMAGE" --format 'Image {{.Id}} architecture {{.Architecture}}'
           docker run --rm --network none --entrypoint python "$ZOOM_CAPTURE_IMAGE" -c \
             "from pathlib import Path; assert not list(Path('/app').rglob('*context-probe*')); assert not Path('/app/context_probe.py').exists()"
@@ -89,13 +98,18 @@ jobs:
           }
           manifest "$ZOOM_CAPTURE_IMAGE" > evidence/rebuild-first.json
           cold_image="${ZOOM_CAPTURE_IMAGE}-rebuild"
-          ZOOM_CAPTURE_IMAGE="$cold_image" docker compose build --pull --no-cache zoom-capture
+          bash tests/container/build_oci.sh second "$cold_image"
           manifest "$cold_image" > evidence/rebuild-second.json
           docker image inspect "$ZOOM_CAPTURE_IMAGE" "$cold_image" \
             --format '{"config":{{json .Id}},"tags":{{json .RepoTags}},"rootfs":{{json .RootFS.Layers}}}' \
             | jq -s . > evidence/rebuild-images.json
           sha256sum evidence/rebuild-{first,second}.json
           diff -u evidence/rebuild-{first,second}.json
+          if ! cmp "$RUNNER_TEMP/oci-first/zoom-capture.oci.tar" "$RUNNER_TEMP/oci-second/zoom-capture.oci.tar"; then
+            python3 tests/container/compare_oci.py "$RUNNER_TEMP/oci-first" "$RUNNER_TEMP/oci-second"
+            exit 1
+          fi
+          diff -u evidence/oci-{first,second}.json
       - name: Retain runtime, SBOM, scan and rebuild evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -44,10 +44,11 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     ZOOM_CAPTURE_REVISION=${VCS_REF}
 RUN apt-get update && apt-get -y upgrade \
  && rm -rf /var/lib/apt/lists/* /var/log/apt/* \
- && rm -f /var/log/dpkg.log /var/log/alternatives.log \
+ && rm -f /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
  && groupadd --gid 10001 capture \
  && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --home-dir /nonexistent --shell /usr/sbin/nologin capture \
- && chage --lastday 2026-11-30 capture
+ && chage --lastday 2026-11-30 capture \
+ && rm -f /etc/shadow-
 COPY --from=sqlite-build /build/libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0
 COPY --from=sqlite-build /build/_sqlite3.*.so /usr/local/lib/python3.13/lib-dynload/
 COPY --from=media-build /build/ffmpeg /build/ffprobe /usr/local/bin/
