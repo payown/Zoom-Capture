@@ -6,10 +6,27 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from container_runtime import ContainerError, bind_archive, check_mounts, own_storage
+from container_runtime import ContainerError, bind_archive, check_mounts, check_private_state, own_storage
 
 
 class ContainerStorageTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX ownership and permissions")
+    def test_insecure_state_file_and_key_links_are_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            config = state / "config.json"
+            config.write_text("{}")
+            config.chmod(0o644)
+            with self.assertRaisesRegex(ContainerError, "private"):
+                check_private_state(state)
+            config.chmod(0o600)
+            check_private_state(state)
+            keys = state / ".zoom-capture-secrets"
+            keys.mkdir(mode=0o700)
+            (keys / "credentials.key").symlink_to(config)
+            with self.assertRaisesRegex(ContainerError, "private"):
+                check_private_state(state)
+
     def test_archive_binding_cannot_be_reassigned(self):
         with tempfile.TemporaryDirectory() as root:
             archive = Path(root)

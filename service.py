@@ -107,6 +107,9 @@ def main(argv=None):
         parser.error(
             "Use a private service-owned state directory (mode 0700). See the migration guide."
         )
+    if os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1":
+        from container_runtime import check_private_state
+        check_private_state(directory)
     load_dotenv(directory / ".env", override=False, interpolate=False)
     from config_manager import ConfigManager
     from runtime_secrets import bootstrap_token, signing_key

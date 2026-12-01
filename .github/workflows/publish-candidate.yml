@@ -1,0 +1,49 @@
+name: Publish approved GHCR candidate
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Candidate version (for example 1.0.0-rc.1)
+        required: true
+      confirmation:
+        description: Type publish-nonproduction-candidate
+        required: true
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/codex/production-remediation' && inputs.confirmation == 'publish-nonproduction-candidate'
+    runs-on: ubuntu-24.04
+    environment: ghcr-candidate
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require qualified commit and candidate-only version
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          for workflow in container.yml regression.yml; do
+            result=$(gh run list --workflow "$workflow" --commit "$GITHUB_SHA" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+            test "$result" = success
+          done
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Publish a candidate with revision tags, SBOM and provenance
+        env:
+          PACKAGE_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          echo "$PACKAGE_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
+          for tag in "$VERSION" "sha-$GITHUB_SHA"; do
+            if docker buildx imagetools inspect "$image:$tag"; then exit 1; fi
+          done
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "VCS_REF=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" --provenance=mode=max --sbom=true \
+            -t "$image:$VERSION" -t "$image:sha-$GITHUB_SHA" --push .

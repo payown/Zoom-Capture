@@ -5,13 +5,13 @@ import tempfile
 import time
 import unittest
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from archive_store import ArchiveStore
 from dropbox_api import DropboxError, hashes
-from dropbox_archive import DropboxArchive
+from dropbox_archive import DropboxArchive, mark_restored
 from file_manager import ArchivePathError, FileManager
 from worker_runtime import RunLedger
 
@@ -268,3 +268,30 @@ class DropboxArchiveTests(DropboxFixture):
         self.assertFalse(self.queue.retry_ambiguous("unrelated"))
         self.assertTrue(self.queue.retry_ambiguous(self.job()["object_key"]))
         self.assertEqual(self.process()["status"],"verified")
+
+    def test_old_snapshot_holds_pending_unqueued_and_late_discoveries_after_untraceable_move(self):
+        self.capture(file="in-queue")
+        self.queue.enqueue(self.cfg.cfg,self.store._root_name(self.root))
+        self.capture(file="not-yet-enqueued")
+        # A subsequent provider upload and intentional rename are outside the old snapshot's evidence.
+        self.remote.add("/Elsewhere/renamed independently.m4a",self.audio)
+        mark_restored(self.ledger.path)
+        self.capture(file="late-discovery")
+        for _ in range(4):
+            self.process()
+        self.assertEqual(self.queue.status()["counts"],{"action_required":3})
+        self.assertTrue(all(row["ambiguous"] for row in self.queue.status()["rows"]))
+        self.queue.retry()
+        self.queue.reconcile()
+        for _ in range(4):
+            self.process()
+        self.assertEqual(self.remote.uploads,0)
+        key = self.job()["object_key"]
+        self.assertTrue(self.queue.retry_ambiguous(key))
+        self.process()
+        self.assertEqual(self.remote.uploads,1)
+        self.assertEqual(self.queue.status()["counts"],{"verified":1,"action_required":2})
+        self.store.capture("a","host","later","new",self.root,"Account",date.today()+timedelta(days=3),
+                           "New recording",len(self.audio),lambda path: path.write_bytes(self.audio))
+        self.process()
+        self.assertEqual(self.remote.uploads,2)

@@ -1,0 +1,5 @@
+services:
+  zoom-capture:
+    entrypoint: ["python", "/fixture/service_fixture.py"]
+    volumes:
+      - ./tests/container:/fixture:ro

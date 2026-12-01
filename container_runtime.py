@@ -31,6 +31,26 @@ class ContainerError(RuntimeError):
     """Operator-safe diagnostic."""
 
 
+def check_private_state(directory):
+    folder = directory / ".zoom-capture-secrets"
+    if os.path.lexists(folder):
+        info = folder.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700
+                or info.st_uid != os.geteuid() or info.st_gid != os.getegid()):
+            raise ContainerError("The secrets directory must be service-owned and mode 0700.")
+    private = (".env", "config.json", "zoom_capture.db", "zoom_capture.db-wal", "zoom_capture.db-shm",
+               "zoom_capture.db-journal", ".zoom-capture-secrets/credentials.key",
+               ".zoom-capture-secrets/session.key", ".zoom-capture-secrets/setup.key")
+    for name in private:
+        try:
+            info = (directory / name).lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077
+                or info.st_uid != os.geteuid() or info.st_gid != os.getegid()):
+            raise ContainerError(f"{name} must be a private, service-owned regular file. Inspect the storage and backup.")
+
+
 def check_mounts(paths=(STATE, ARCHIVE, LOGS), mountinfo=Path("/proc/self/mountinfo")):
     mounts = {}
     for line in mountinfo.read_text().splitlines():
