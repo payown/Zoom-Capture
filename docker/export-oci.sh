@@ -28,7 +28,7 @@ revision=$(git rev-parse --verify HEAD)
 epoch=1796079600
 engine='moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c'
 mkdir "$work/context"
-git archive "$revision" | tar --same-permissions -xf - -C "$work/context"
+git -c tar.umask=0022 archive "$revision" | tar --same-permissions -xf - -C "$work/context"
 builder=$(docker buildx create --driver docker-container --driver-opt "image=$engine")
 docker buildx build --builder "$builder" --platform "linux/$arch" --pull --no-cache \
   --provenance=false --sbom=false --tag "zoom-capture:$revision" \
@@ -37,10 +37,15 @@ docker buildx build --builder "$builder" --platform "linux/$arch" --pull --no-ca
   "$work/context"
 
 cd "$work/layout"
-manifest=$(jq -er 'select(.schemaVersion == 2 and (.manifests | length) == 1) | .manifests[0].digest' index.json)
+manifest=$(jq -er 'select(.schemaVersion == 2 and (.manifests | length) == 1) | .manifests[0]
+  | select(.mediaType == "application/vnd.oci.image.manifest.v1+json") | .digest
+  | select(test("^sha256:[0-9a-f]{64}$"))' index.json)
 image="blobs/sha256/${manifest#sha256:}"
-config=$(jq -er '.config.digest' "$image")
+config=$(jq -er 'select(.schemaVersion == 2) | .config
+  | select(.mediaType == "application/vnd.oci.image.config.v1+json") | .digest
+  | select(test("^sha256:[0-9a-f]{64}$"))' "$image")
 config_path="blobs/sha256/${config#sha256:}"
+jq -e --arg arch "$arch" '.os == "linux" and .architecture == $arch' "$config_path" > /dev/null
 # Verify every content-addressed file before recording distribution evidence.
 for blob in blobs/sha256/*; do
   printf '%s  %s\n' "${blob##*/}" "$blob"

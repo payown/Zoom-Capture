@@ -24,6 +24,17 @@ Two independent, uncached builds of this revision on each architecture produced 
 
 The standard suite on this revision exposed a timing dependency on the Windows 3.12 runner. The five-account ordering test started a ten-second deadline before recording validation. The revised test captures the committed account identities when each simulated attendance call enters. It checks that all five recordings are already verified when four attendance readers occupy the worker pool. [Windows test result](https://github.com/payown/Zoom-Capture/actions/runs/46546606794)
 
+## Complete canonical image comparison
+
+At `600932f56983f54ea9139493c16d923b453cbe29`, two fresh builders per architecture produced byte-identical complete OCI transfer archives. CI imported the first archive, checked the image configuration digest and all 17 filesystem layers, and ran the scan, runtime, lifecycle, restore, rollback, storage-pressure and regression suites on that image. All seven cross-platform and accessibility regression jobs also passed. [Native qualification and per-platform evidence](https://github.com/payown/Zoom-Capture/actions/runs/46548266657) · [Cross-platform results](https://github.com/payown/Zoom-Capture/actions/runs/46548266864)
+
+| Architecture | Complete transfer archive SHA-256 at this revision |
+|---|---|
+| Linux AMD64 | `ca162dca5e2e8f920cf389584fa67db864277afd3a3904179241e0858d782871` |
+| Linux ARM64 | `300e4ea74238effea038b76a131ff64127c737c12706ac96bef3bf5037e2a14b` |
+
+For later revisions, select the successful push of the exact Git SHA and download the corresponding `image-evidence-amd64` or `image-evidence-arm64` artifact. `oci-first.json` records the archive, image configuration, manifest and layer digests. `oci-second.json` records the second build. The application revision is included in the image, so each new commit requires its own digests. [Qualification runs](https://github.com/payown/Zoom-Capture/actions/workflows/container.yml?query=branch%3Acodex%2Fproduction-remediation)
+
 ## What the tests exercise
 
 | Area | Repeatable evidence |

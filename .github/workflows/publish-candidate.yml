@@ -12,49 +12,180 @@ permissions: {}
 concurrency:
   group: zoom-capture-candidate-publication
   cancel-in-progress: false
+
 jobs:
-  publish:
+  qualify:
     if: github.ref == 'refs/heads/codex/production-remediation' && inputs.confirmation == 'publish-nonproduction-candidate'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_id: ${{ steps.check.outputs.run_id }}
+    steps:
+      - name: Require successful push qualification of this exact revision
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ && ${#VERSION} -le 128 ]]
+          for workflow in regression.yml container.yml; do
+            id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --event push \
+              --branch codex/production-remediation --commit "$GITHUB_SHA" --limit 1 \
+              --json databaseId,headSha,conclusion | jq -er --arg sha "$GITHUB_SHA" \
+                '.[0] | select(.conclusion=="success" and .headSha==$sha) | .databaseId')
+          done
+          echo "run_id=$id" >> "$GITHUB_OUTPUT"
+
+  rebuild:
+    needs: qualify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Rebuild natively and match both qualified exports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          RUN_ID: ${{ needs.qualify.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-evidence-$ARCH" --dir evidence
+          jq -e --arg sha "$GITHUB_SHA" --arg arch "$ARCH" \
+            '.revision==$sha and .architecture==$arch and (.manifest|test("^sha256:[0-9a-f]{64}$"))' \
+            evidence/oci-first.json
+          diff -u evidence/oci-first.json evidence/oci-second.json
+          bash docker/export-oci.sh "$RUNNER_TEMP/candidate"
+          diff -u evidence/oci-first.json "$RUNNER_TEMP/candidate/oci.json"
+      - name: Hold the matched bytes for the protected publication job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-oci-${{ matrix.arch }}
+          path: ${{ runner.temp }}/candidate/zoom-capture.oci.tar
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [qualify, rebuild]
     runs-on: ubuntu-24.04
     environment: ghcr-candidate
     permissions:
       actions: read
       contents: read
       packages: write
+      attestations: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ needs.qualify.outputs.run_id }}
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Require qualified commit and candidate-only version
-        env:
-          VERSION: ${{ inputs.version }}
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify the native payloads and construct the candidate index
+        id: index
         run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
-          for workflow in container.yml regression.yml; do
-            result=$(gh run list --workflow "$workflow" --commit "$GITHUB_SHA" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
-            test "$result" = success
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "image-evidence-$arch" --dir "evidence/$arch"
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "candidate-oci-$arch" --dir "rebuilt/$arch"
           done
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
-      - name: Publish a candidate with revision tags, SBOM and provenance
+          python3 docker/assemble-candidate.py evidence rebuilt layout --revision "$GITHUB_SHA" --version "$VERSION" > candidate.json
+          jq -r 'to_entries[] | "\(.key)=\(.value)"' candidate.json >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-candidate" >> "$GITHUB_OUTPUT"
+      - name: Push the verified platform manifests and index by digest
         env:
-          PACKAGE_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          IMAGE: ${{ steps.index.outputs.image }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+          AMD64: ${{ steps.index.outputs.amd64 }}
+          ARM64: ${{ steps.index.outputs.arm64 }}
         run: |
-          echo "$PACKAGE_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          image="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
-          lookup_error=$(mktemp)
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y skopeo
+          fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          cat > candidate-tag.sh <<'BASH'
+          candidate_tag_state() {
+            if skopeo inspect --raw "docker://$IMAGE:$1" > received-manifest.json 2>lookup.error; then
+              if ! printf '%s  received-manifest.json\n' "${DIGEST#sha256:}" | sha256sum --check --status -; then
+                echo "An existing candidate tag points to a different digest." >&2
+                return 1
+              fi
+              echo matching
+            elif grep -Eiq 'manifest unknown|name unknown|404 Not Found' lookup.error; then
+              echo available
+            else
+              echo "The registry could not verify the candidate tag." >&2
+              return 1
+            fi
+          }
+          BASH
+          source ./candidate-tag.sh
           for tag in "$VERSION" "sha-$GITHUB_SHA"; do
-            if docker buildx imagetools inspect "$image:$tag" 2>"$lookup_error"; then
-              echo "Candidate tag already exists."
-              exit 1
-            fi
-            if ! grep -Eiq 'manifest unknown|name unknown|404 Not Found' "$lookup_error"; then
-              echo "Registry did not confirm that the candidate tag is available."
-              exit 1
-            fi
+            candidate_tag_state "$tag" >/dev/null
           done
-          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "VCS_REF=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$VERSION" --provenance=mode=max --sbom=true \
-            -t "$image:$VERSION" -t "$image:sha-$GITHUB_SHA" --push .
+          skopeo copy --all --preserve-digests oci:layout:candidate "docker://$IMAGE@$DIGEST"
+          for hash in "$DIGEST" "$AMD64" "$ARM64"; do
+            skopeo inspect --raw "docker://$IMAGE@$hash" > received-manifest.json
+            printf '%s  received-manifest.json\n' "${hash#sha256:}" | sha256sum --check -
+          done
+      - name: Attest the provenance of the candidate index
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.index.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attach the qualified AMD64 SBOM to its immutable manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.index.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.amd64 }}
+          sbom-path: evidence/amd64/sbom.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attach the qualified ARM64 SBOM to its immutable manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.index.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.arm64 }}
+          sbom-path: evidence/arm64/sbom.json
+          push-to-registry: true
+          create-storage-record: false
+      - name: Assign both candidate tags to the attested index
+        env:
+          IMAGE: ${{ steps.index.outputs.image }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          set -euo pipefail
+          source ./candidate-tag.sh
+          for tag in "$VERSION" "sha-$GITHUB_SHA"; do
+            state=$(candidate_tag_state "$tag")
+            if [[ "$state" == available ]]; then
+              skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
+            fi
+            state=$(candidate_tag_state "$tag")
+            test "$state" = matching
+          done
+          printf 'Qualified candidate `%s@%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

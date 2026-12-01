@@ -110,6 +110,16 @@ jobs:
             exit 1
           fi
           diff -u evidence/oci-{first,second}.json
+      - name: Verify the ordinary Compose build against the qualified runtime
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ZOOM_CAPTURE_IMAGE: zoom-capture:compose-qualification
+        run: |
+          docker compose build --pull zoom-capture
+          docker run --rm --network none "$ZOOM_CAPTURE_IMAGE" check-runtime > evidence/compose-runtime.json
+          docker run --rm -i --network none --read-only --entrypoint python "$ZOOM_CAPTURE_IMAGE" -B - \
+            < tests/container/rebuild_manifest.py > evidence/rebuild-compose.json
+          diff -u evidence/rebuild-{first,compose}.json
       - name: Retain runtime, SBOM, scan and rebuild evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
