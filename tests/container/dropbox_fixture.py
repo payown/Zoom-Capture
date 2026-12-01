@@ -46,6 +46,8 @@ class SyntheticDropbox:
         if self.operation != "interrupt" or self.receipt:
             raise AssertionError("Unexpected duplicate Dropbox upload after replacement or restore.")
         before_commit()
+        assert path.startswith("id:fixture-folder/")
+        path = "/Test recordings" + path[len("id:fixture-folder"):]
         _, digest, observed = hashes(stream)
         assert observed == size
         receipt = {".tag":"file","id":"id:fixture-object","rev":"fixture-revision","content_hash":digest,

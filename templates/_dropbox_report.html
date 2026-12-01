@@ -16,6 +16,8 @@
 {% if report.inventory_error %}<p>{{ report.inventory_error }}</p>{% endif %}
 {% if report.unknown_remote is none %}<p>Dropbox folder inventory has not completed.</p>{% endif %}
 {% if report.unknown_remote %}<p>Folder inventory found Dropbox entries without a recording identity. Review them separately in Dropbox. Count: {{ report.unknown_remote }}.</p>{% endif %}
+{% if report.unknown_rows %}<h3>Dropbox files without a recording identity</h3>
+<ul>{% for item in report.unknown_rows %}<li>{{ item.path }}</li>{% endfor %}</ul>{% endif %}
 {% if report.rows %}
 <h3>Recent queue items and discrepancies</h3>
 <ul>{% for row in report.rows %}<li><strong>{{ row.destination }}</strong> — {{ row.status|replace('_', ' ') }}. {{ row.bytes|filesizeformat(true) }}.
@@ -28,8 +30,9 @@
 <button {% if config.OFFLINE_INSPECTION %}disabled{% endif %}>Authorize this upload again</button></fieldset></form>{% endif %}
 </li>{% endfor %}</ul>
 {% else %}<p>No upload queue items to display.</p>{% endif %}
-{% if page_number > 1 or page_number * 100 < report.total_rows %}
-<div role="navigation" aria-label="Upload queue pages">
-{% if page_number > 1 %}<a href="/dropbox?page={{ page_number - 1 }}#queueHeading">Previous 100 uploads</a>{% endif %}
-{% if page_number * 100 < report.total_rows %}<a href="/dropbox?page={{ page_number + 1 }}#queueHeading">Next 100 uploads</a>{% endif %}
+{% set total = [report.total_rows,report.unknown_total_rows|default(0)]|max %}
+{% if page_number > 1 or page_number * 100 < total %}
+<div role="navigation" aria-label="Upload queue and Dropbox inventory pages">
+{% if page_number > 1 %}<a href="/dropbox?page={{ page_number - 1 }}#queueHeading">Previous 100 uploads and inventory entries</a>{% endif %}
+{% if page_number * 100 < total %}<a href="/dropbox?page={{ page_number + 1 }}#queueHeading">Next 100 uploads and inventory entries</a>{% endif %}
 </div>{% endif %}

@@ -3,18 +3,33 @@ FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfe
 # Signed, dated indexes lock transitive OS dependencies on both architectures.
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
-    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261129T000000Z/ trixie main' \
-    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261129T000000Z/ trixie-security main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261130T230000Z/ trixie main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261130T230000Z/ trixie-security main' \
     > /etc/apt/sources.list
 
 FROM base AS sqlite-build
 WORKDIR /build
 ADD --checksum=sha256:0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9 https://sqlite.org/2026/sqlite-amalgamation-3540100.zip sqlite.zip
-RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev \
+RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev patchelf \
  && python -m zipfile -e sqlite.zip . \
  && cc -shared -fPIC -O2 -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA \
        -Wl,-soname,libsqlite3.so.0 -Wl,-z,relro,-z,now -o libsqlite3.so.0 \
-       sqlite-amalgamation-3540100/sqlite3.c -lm -ldl -lpthread
+       sqlite-amalgamation-3540100/sqlite3.c -lm -ldl -lpthread \
+ && cp "$(python -c 'import _sqlite3; print(_sqlite3.__file__)')" /build/ \
+ && patchelf --replace-needed libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0 /build/_sqlite3.*.so
+
+FROM base AS media-build
+WORKDIR /build
+ADD --checksum=sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz ffmpeg.tar.xz
+RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev make nasm xz-utils \
+ && tar -xf ffmpeg.tar.xz --strip-components=1 \
+ && ./configure --disable-autodetect --disable-everything --disable-network --disable-doc --disable-debug \
+       --disable-ffplay --enable-ffmpeg --enable-ffprobe --enable-protocol=file,pipe \
+       --enable-indev=lavfi --enable-filter=sine,anullsrc,aselect,aresample,color \
+       --enable-demuxer=mov --enable-muxer=ipod,mp4,hash,streamhash \
+       --enable-decoder=aac,alac,mp3float,ac3,eac3,opus,flac,wrapped_avframe,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_alaw,pcm_mulaw,adpcm_ima_qt \
+       --enable-encoder=aac,pcm_s16le,mpeg4 \
+ && make -j2 ffmpeg ffprobe
 
 FROM base AS runtime
 ARG VCS_REF=unknown
@@ -24,17 +39,21 @@ LABEL org.opencontainers.image.title="Zoom Capture" \
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     ZOOM_CAPTURE_CONTAINER=1 ZOOM_CAPTURE_STATE_DIR=/data/state \
     ZOOM_CAPTURE_REVISION=${VCS_REF}
-RUN apt-get update \
- && apt-get install --no-install-recommends -y ffmpeg=7:7.1.5-0+deb13u1 \
+RUN apt-get update && apt-get -y upgrade \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 10001 capture \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin capture
-COPY --from=sqlite-build /build/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
-RUN ldconfig && python -c "import sqlite3; assert sqlite3.sqlite_version == '3.54.1'"
+COPY --from=sqlite-build /build/libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0
+COPY --from=sqlite-build /build/_sqlite3.*.so /usr/local/lib/python3.13/lib-dynload/
+COPY --from=media-build /build/ffmpeg /build/ffprobe /usr/local/bin/
+COPY --from=media-build /build/COPYING.LGPLv2.1 /usr/local/share/doc/ffmpeg/COPYING.LGPLv2.1
+RUN python -c "import pathlib,sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.54.1' and '/opt/zoom-capture/lib/libsqlite3.so.0' in pathlib.Path('/proc/self/maps').read_text()"
 WORKDIR /app
 COPY requirements-wheels.txt .
 RUN python -m pip install --no-cache-dir --disable-pip-version-check --require-hashes -r requirements-wheels.txt \
- && python -m pip check
+ && python -m pip check \
+ && python -m pip uninstall --yes pip \
+ && rm -r /usr/local/lib/python3.13/ensurepip
 COPY *.py ./
 COPY templates/ templates/
 COPY static/ static/

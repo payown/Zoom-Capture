@@ -25,12 +25,14 @@ class DropboxError(ValueError):
         self.delay = delay
 
 
-def hashes(stream):
+def hashes(stream, check=None):
     """Return conventional SHA-256, Dropbox block hash and byte count for one open file."""
     ordinary = hashlib.sha256()
     combined = hashlib.sha256()
     size = 0
     while block := stream.read(BLOCK):
+        if check:
+            check()
         ordinary.update(block)
         combined.update(hashlib.sha256(block).digest())
         size += len(block)
@@ -194,10 +196,11 @@ class DropboxClient:
     def check(self, root, write=False):
         root = validate_root(root)
         account = self.account()
-        self.folder_id(root)
+        folder = self.folder_id(root)
         usage = self.call("users/get_space_usage")
         if write:
-            dest = root + "/zoom-capture-write-check-" + uuid.uuid4().hex + ".txt"
+            name = "/zoom-capture-write-check-" + uuid.uuid4().hex + ".txt"
+            dest = (folder if root else "") + name
             data = b"Zoom Capture verified write access. This disposable test file can be removed.\n"
             result = self.call("files/upload", self.commit(dest), content=data)
             returned = self.metadata(result.get("id") or dest)

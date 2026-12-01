@@ -148,6 +148,8 @@ def _output(*command):
 def qualify(*, inspect_installation=True):
     result = inventory()
     result["architecture"] = platform.machine()
+    result["sqlite_libraries"] = sorted({line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()
+                                         if "/libsqlite3.so" in line})
     result["revision"] = os.environ.get("ZOOM_CAPTURE_REVISION", "unknown")
     result["upstream_version_review"] = review_items(result)
     problems = set(result["upstream_version_review"])
@@ -172,7 +174,8 @@ def qualify(*, inspect_installation=True):
             result["observed_journal"] = db.execute("PRAGMA journal_mode").fetchone()[0]
             if db.execute("SELECT value FROM probe").fetchone() != (1,):
                 problems.add("sqlite transaction")
-    if result["sqlite"] != "3.54.1" or result["observed_journal"] != "wal" or sqlite3.threadsafety != 3:
+    if (result["sqlite"] != "3.54.1" or result["observed_journal"] != "wal" or sqlite3.threadsafety != 3
+            or "/opt/zoom-capture/lib/libsqlite3.so.0" not in result["sqlite_libraries"]):
         problems.add("sqlite runtime")
     if inspect_installation and (STATE / "zoom_capture.db").is_file():
         with closing(sqlite3.connect((STATE / "zoom_capture.db").as_uri() + "?mode=ro", uri=True)) as db:
@@ -193,7 +196,7 @@ def qualify(*, inspect_installation=True):
                 problems.add(required)
     result["system_packages"] = _output(
         "dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n",
-        "ffmpeg", "libavcodec61", "libavformat61", "libssl3t64", "libsqlite3-0", "libc6", "ca-certificates"
+        "libssl3t64", "libsqlite3-0", "libc6", "libzstd1", "passwd", "ca-certificates"
     ).splitlines()
     result["blockers"] = sorted(problems)
     return result

@@ -67,12 +67,12 @@ class DockerSnapshotTests(unittest.TestCase):
     def test_live_writer_and_incomplete_copy_refused(self):
         with FileLock(str(self.state / LOCK), timeout=0), self.assertRaises(Timeout):
             run("create", self.data, self.snapshot)
+        (self.state / INCOMPLETE).touch()
+        with self.assertRaisesRegex(ValueError, "Incomplete restore"):
+            run("create", self.data, self.snapshot)
 
     def test_mismatched_archive_cannot_be_sealed(self):
         (self.archive / ".zoom-capture-installation").write_text("different")
         with self.assertRaisesRegex(ValueError, "different installations"):
             run("create", self.data, self.snapshot)
         self.assertFalse((self.snapshot / "zoom-capture-snapshot.json").exists())
-        (self.state / INCOMPLETE).touch()
-        with self.assertRaisesRegex(ValueError, "Incomplete restore"):
-            run("create", self.data, self.snapshot)

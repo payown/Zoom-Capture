@@ -4,7 +4,9 @@ from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
+import pty
 import secrets
+import select
 import socket
 import subprocess
 import time
@@ -16,7 +18,13 @@ FIXTURE = ["-f", "compose.yaml", "-f", "tests/container/compose.test.yaml"]
 
 
 def command(*args, check=True):
-    return subprocess.run(args, check=check, text=True, stdout=subprocess.PIPE, timeout=210)
+    try:
+        result = subprocess.run(args, text=True, stdout=subprocess.PIPE, timeout=210)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{args[0]} timed out in the isolated qualification fixture") from None
+    if check and result.returncode:
+        raise RuntimeError(f"{args[0]} exited with status {result.returncode} in the qualification fixture")
+    return result
 
 
 def compose(*args, check=True):
@@ -62,6 +70,37 @@ def directory(path):
     command("sudo", "install", "-d", "-m", "0700", "-o", "10001", "-g", "10001", str(path))
 
 
+def reset_in_terminal(password):
+    """Drive the normal interactive Compose command without putting its input in argv or logs."""
+    master, slave = pty.openpty()
+    args = ["docker", "compose", *FIXTURE, "run", "--rm", "--no-deps", "--entrypoint", "python",
+            SERVICE, "service.py", "reset-owner-password"]
+    try:
+        with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave) as process:
+            output = bytearray()
+            end = time.monotonic() + 60
+            try:
+                for prompt in (b"characters, input hidden): ", b"passphrase (input hidden): ",
+                               b"Existing dashboard sessions have expired."):
+                    while prompt not in output:
+                        if time.monotonic() >= end:
+                            raise AssertionError("Interactive owner reset did not complete its expected prompts.")
+                        if select.select([master], [], [], 0.5)[0]:
+                            output.extend(os.read(master, 8192))
+                        elif process.poll() is not None:
+                            raise AssertionError("Interactive owner reset exited before completing its prompts.")
+                    if prompt.endswith(b": "):
+                        os.write(master, password.encode() + b"\n")
+                if process.wait(timeout=20) or password.encode() in output:
+                    raise AssertionError("Interactive owner reset failed or echoed private input.")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
 def exercise(work):
     live, restore, backups = work / "installation", work / "restored", work / "backups"
     os.environ["ZOOM_CAPTURE_DATA_ROOT"] = str(live)
@@ -104,6 +143,7 @@ def exercise(work):
         keys = inside("sha256sum", "/data/state/.zoom-capture-secrets/credentials.key",
                       "/data/state/.zoom-capture-secrets/session.key").stdout
         assert inside("python", "service.py", "setup-code", check=False).returncode
+        assert inside("python", "service.py", "reset-owner-password", check=False).returncode
         assert compose("run", "--rm", "--no-deps", "--entrypoint", "python", SERVICE,
                        "service.py", "serve", check=False).returncode != 0
         compose("restart", SERVICE)
@@ -136,6 +176,10 @@ def exercise(work):
         up()
         inside("python", "/fixture/dropbox_fixture.py", "recover", remote)
         compose("stop")
+        assert compose("run", "--rm", "-T", "--no-deps", "--entrypoint", "python", SERVICE,
+                       "service.py", "reset-owner-password", check=False).returncode
+        replacement = secrets.token_urlsafe(32)
+        reset_in_terminal(replacement)
         seal = backup("create")
         if len(seal) != hashlib.sha256().digest_size * 2:
             raise AssertionError("Missing snapshot witness")
@@ -145,7 +189,10 @@ def exercise(work):
         os.environ["ZOOM_CAPTURE_COMMAND"] = "serve-paused"
         up()
         fresh = new_browser()
-        http(fresh, "/api/login", {"password": password}, http(fresh, "/api/csrf")["token"])
+        http(browser, "/api/status", status=401)
+        csrf = http(fresh, "/api/csrf")["token"]
+        http(fresh, "/api/login", {"password": password}, csrf, status=401)
+        http(fresh, "/api/login", {"password": replacement}, csrf)
         assert http(fresh, "/api/accounts")[0]["id"] == account
         assert http(fresh, "/api/status?job_id=" + job)["selected_run"]["job_id"] == job
         inside("python", "service.py", "check-config")

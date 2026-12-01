@@ -23,6 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build final production image
+        id: build
         run: |
           docker compose config --quiet
           docker compose build --pull zoom-capture
@@ -33,28 +34,27 @@ jobs:
           mkdir -p evidence
           docker run --rm --network none "$ZOOM_CAPTURE_IMAGE" check-runtime | tee evidence/runtime.json
       - name: Image vulnerability, component and secret scans
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash tests/container/scan.sh
       - name: Test real Compose lifecycle, offline recovery and restoration
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 tests/container/qualification.py
       - name: Run regressions with installed production modules and native executables
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           mkdir -m 755 "$RUNNER_TEMP/testlibs"
-          sudo chown 10001:10001 "$RUNNER_TEMP/testlibs"
           # Only test extras enter this mount. The production modules are provided by the built image.
           sed '/^-r /d' requirements-dev-wheels.txt > "$RUNNER_TEMP/test-requirements.txt"
-          docker run --rm --mount "type=bind,src=$RUNNER_TEMP/testlibs,dst=/extras" \
-            -v "$RUNNER_TEMP/test-requirements.txt:/test.txt:ro" --entrypoint python "$ZOOM_CAPTURE_IMAGE" \
-            -m pip install --disable-pip-version-check --no-cache-dir --no-deps --target /extras -r /test.txt
+          # Both test extras are pure-Python wheels; the production image contains no installer.
+          python3 -m pip install --disable-pip-version-check --no-cache-dir --no-deps \
+            --target "$RUNNER_TEMP/testlibs" -r "$RUNNER_TEMP/test-requirements.txt"
           docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 --entrypoint python \
             -e PYTHONPATH=/app:/extras -e ZOOM_CAPTURE_CONTAINER=0 -e PYTHON_DOTENV_DISABLED=1 \
             -v "$RUNNER_TEMP/testlibs:/extras:ro" -v "$PWD/tests:/app/tests:ro" \
             -v "$PWD/tools:/app/tools:ro" -v "$PWD/services:/app/services:ro" -v "$PWD/docs:/app/docs:ro" \
             "$ZOOM_CAPTURE_IMAGE" -B -m unittest discover -s tests -v
       - name: Run Chromium accessibility suite against the container fixture
-        if: ${{ !cancelled() && matrix.arch == 'amd64' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.arch == 'amd64' }}
         env:
           BROWSER_TEST_IMAGE: zoom-capture:qualification
         run: |

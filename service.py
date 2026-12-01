@@ -51,6 +51,39 @@ def serve_dashboard(app):
         scheduler.shutdown()
 
 
+def reset_owner_password(config):
+    """Change an enrolled owner's verifier from an echo-disabled terminal under exclusive ownership."""
+    import getpass
+    import sys
+    import warnings
+
+    from config_manager import ConfigError
+    from werkzeug.security import generate_password_hash
+
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise ConfigError("Use an interactive private SSH terminal with a TTY for owner recovery.")
+    if not config.config_path.is_file():
+        raise ConfigError("No enrolled installation was found. Use setup-code for a fresh installation.")
+    config.verify_database()
+    previous = config.get_auth().get("password_hash")
+    if not previous:
+        raise ConfigError("The dashboard has no enrolled owner. Use setup-code to enroll.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("New dashboard passphrase (12 to 1024 characters, input hidden): ")
+            if not 12 <= len(password) <= 1024:
+                raise ConfigError("Use a passphrase of 12 to 1024 characters. The owner password was preserved.")
+            confirmation = getpass.getpass("Repeat the new dashboard passphrase (input hidden): ")
+    except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
+        raise ConfigError("Secure entry was cancelled or unavailable. The owner password was preserved.") from None
+    if confirmation != password:
+        raise ConfigError("The passphrases differ. The owner password was preserved.")
+    if not config.upgrade_auth(previous, generate_password_hash(password)):
+        raise ConfigError("Owner authentication changed during recovery. Review the installation and retry.")
+    print("Owner passphrase changed. Existing dashboard sessions have expired.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Serve the local Zoom Capture dashboard or initialize its owner."
@@ -69,6 +102,7 @@ def main(argv=None):
             "serve",
             "serve-paused",
             "setup-code",
+            "reset-owner-password",
             "check-config",
             "scan-archive",
             "recover-archive",
@@ -116,6 +150,14 @@ def main(argv=None):
 
     config_path = directory / "config.json"
     config = ConfigManager(config_path)
+    if args.command == "reset-owner-password":
+        if os.environ.get("ZOOM_CAPTURE_CONTAINER") != "1":
+            parser.error("Run owner recovery from the stopped Compose installation using its service identity.")
+        from container_runtime import own_storage
+
+        with own_storage(directory):
+            reset_owner_password(config)
+        return
     if args.command == "backup-state":
         from state_backup import copy_backup
 

@@ -21,13 +21,16 @@ class ZoomFixture:
     def authenticate(self):
         pass
 
+    def close(self):
+        pass
+
     def iter_hosts(self, mode, selectors):
         return iter(selectors)
 
     def iter_recordings(self, host, start, end):
         if not start <= date(2025, 1, 15) <= end or (STATE / "offline-fixture").exists():
             return
-        yield dict(uuid="synthetic-occurrence", host_id=host, start_time="2025-01-15T12:00:00Z",
+        yield dict(uuid="synthetic-occurrence", host_id=host, start_time="2025-01-15T12:00:00Z",recording_count=1,
                    topic="Synthetic test audio", recording_files=[dict(id="audio", file_type="M4A",
                    status="completed", file_size=TONE.stat().st_size, download_url="https://zoom.us/rec/fixture")])
 

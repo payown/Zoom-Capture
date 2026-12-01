@@ -35,8 +35,9 @@ def private(path):
 
 def inventory(root, *, copying_to=None):
     """Copy regular files exclusively, including private stages and publication hard links."""
-    records, links, link_counts = {}, {}, {}
+    records, links, link_counts, directories = {}, {}, {}, set()
     destination = copying_to.stat() if copying_to else None
+    destination_parent = copying_to.parent.stat() if copying_to else None
     for tree in TREES:
         base = root / tree
         private(base)
@@ -46,13 +47,17 @@ def inventory(root, *, copying_to=None):
             relative = path.relative_to(root).as_posix()
             target = copying_to / relative if copying_to else None
             info = path.lstat()
-            if destination and os.path.samestat(info, destination):
+            if destination and (os.path.samestat(info, destination) or os.path.samestat(info, destination_parent)):
                 raise ValueError("Backup storage overlaps a source tree through a mount.")
             if is_alias(path) or info.st_dev != base.stat().st_dev:
                 raise ValueError("Snapshots require regular local trees without nested mounts or aliases.")
             key = (tree, info.st_dev, info.st_ino)
             entry = {"id": physical(path)}
             if stat.S_ISDIR(info.st_mode):
+                directory_id = (info.st_dev, info.st_ino)
+                if directory_id in directories:
+                    raise ValueError("Storage trees contain overlapping or repeated directory identities.")
+                directories.add(directory_id)
                 if target and path != base:
                     target.mkdir(mode=0o700)
                 pending.extend(sorted(path.iterdir(), reverse=True))
@@ -69,7 +74,8 @@ def inventory(root, *, copying_to=None):
                     if len(links.get(key, ())) > 1:
                         os.link(copying_to / links[key][0], target)
                     else:
-                        with path.open("rb") as source, target.open("xb") as dest:
+                        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+                        with os.fdopen(fd, "wb") as dest, path.open("rb") as source:
                             shutil.copyfileobj(source, dest, 1024 * 1024)
                             dest.flush()
                             os.fsync(dest.fileno())
@@ -97,8 +103,12 @@ def compare(expected, actual):
 
 def verify_state(state):
     snapshot_digests(state)  # Also checks for unclosed sidecars, schema and SQLite integrity.
-    if not (state / ".zoom-capture-secrets/session.key").is_file():
-        raise ValueError("The installation signing key is missing.")
+    if not all((state / ".zoom-capture-secrets" / key).is_file()
+               for key in ("session.key", "credentials.key")):
+        raise ValueError("The installation signing or encryption key is missing.")
+    from runtime_secrets import encryption_key, signing_key
+    signing_key(state)
+    encryption_key(state)
     cfg = ConfigManager(state / "config.json")
     cfg.verify_database(offline_snapshot=True)
     cfg.get_accounts()

@@ -80,7 +80,7 @@ class SchedulerService(WorkerRuntime):
         super().__init__(config_manager, db, maintenance=maintenance, offline=offline)
         self.discovery = DiscoveryState(self.ledger)
         self.archive = ArchiveStore(db)
-        self.dropbox = DropboxArchive(config_manager, self.ledger, self.archive)
+        self.dropbox = DropboxArchive(config_manager, self.ledger, self.archive, stopping=self._quit.is_set)
         self._dropbox_worker = None
         self._dropbox_next = 0
 

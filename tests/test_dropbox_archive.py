@@ -41,6 +41,8 @@ class Remote:
         self.after_upload = None
         self.account_id = "fixture"
         self.folder = "id:folder"
+        self.folder_path = "/Meetings"
+        self.commit_paths = []
 
     def close(self):
         pass
@@ -68,6 +70,9 @@ class Remote:
         if self.fail:
             raise self.fail
         before_commit()
+        self.commit_paths.append(path)
+        if path.startswith(self.folder + "/"):
+            path = self.folder_path + path[len(self.folder):]
         if self.metadata(path):
             raise AssertionError("Unexpected attempt to overwrite an existing remote file")
         entry = self.add(path,stream.read())
@@ -228,6 +233,16 @@ class DropboxArchiveTests(DropboxFixture):
         self.remote.fail = None
         self.assertEqual(self.process()["status"],"verified")
 
+    def test_service_shutdown_leaves_queue_and_local_verified_bytes(self):
+        _, local = self.capture()
+        self.queue.stopping = lambda: True
+        self.assertEqual(self.process()["status"],"upload_failed")
+        self.assertEqual(local.read_bytes(),self.audio)
+        self.assertEqual(self.remote.uploads,0)
+        self.queue.stopping = None
+        self.queue.retry()
+        self.assertEqual(self.process()["status"],"verified")
+
     def test_folder_replacement_account_mismatch_and_interrupted_session(self):
         self.capture()
         self.remote.fail = DropboxError("Session expired","missing")
@@ -240,6 +255,15 @@ class DropboxArchiveTests(DropboxFixture):
         self.assertIn("identity",self.process()["error"])
         self.assertEqual(self.remote.uploads,0)
 
+    def test_folder_renamed_at_upload_commits_within_original_folder_identity(self):
+        _, local = self.capture()
+        self.remote.folder_path = "/Renamed"
+        job = self.process()
+        self.assertTrue(self.remote.commit_paths[0].startswith("id:folder/"))
+        self.assertEqual(job["status"],"moved")
+        self.assertTrue(job["observed_path"].startswith("/Renamed/"))
+        self.assertEqual(local.read_bytes(),self.audio)
+
     def test_unknown_remote_inventory_count_and_low_space_download_admission(self):
         self.remote.add("/Meetings/unowned.m4a",b"other")
         self.capture()
@@ -250,6 +274,41 @@ class DropboxArchiveTests(DropboxFixture):
                 self.capture(file="next")
             self.assertTrue(self.queue.status()["storage_low"])
         self.assertEqual(self.capture(file="next")[0],"downloaded")
+
+    def test_unmatched_inventory_preserves_last_complete_paths_across_partial_listing(self):
+        self.remote.add("/Meetings/prior.m4a",b"prior")
+        self.queue.run_once()
+        self.assertEqual(self.queue.status()["unknown_rows"],[{"path":"/Meetings/prior.m4a"}])
+        self.queue.reconcile()
+        first = self.remote.add("/Meetings/current.m4a",b"current")
+        with patch.object(self.remote,"call",side_effect=[
+            {"entries":[first],"cursor":"page1","has_more":True},
+            {"entries":[],"cursor":"page1","has_more":True}
+        ]):
+            self.queue.run_once()
+            self.queue.run_once()
+        report = self.queue.status()
+        self.assertIn("cursor",report["inventory_error"])
+        self.assertEqual(report["unknown_rows"],[{"path":"/Meetings/prior.m4a"}])
+        self.queue.reconcile()
+        renamed = first | {"path_display":"/Meetings/renamed.m4a"}
+        with patch.object(self.remote,"call",side_effect=[
+            {"entries":[first],"cursor":"page1","has_more":True},
+            {"entries":[renamed],"cursor":"end","has_more":False}
+        ]):
+            self.queue.run_once()
+            self.queue.run_once()
+        report = self.queue.status()
+        self.assertEqual(report["unknown_total_rows"],1)
+        self.assertEqual(report["unknown_rows"],[{"path":"/Meetings/renamed.m4a"}])
+        self.assertEqual(self.queue.status(offset=100)["unknown_rows"],[])
+
+    def test_failed_job_does_not_starve_inventory(self):
+        self.capture()
+        self.remote.add("/Meetings/orphan.m4a",b"orphan")
+        self.remote.fail = DropboxError("No storage capacity","action")
+        self.assertEqual(self.process()["status"],"action_required")
+        self.assertEqual(self.queue.status()["unknown_rows"],[{"path":"/Meetings/orphan.m4a"}])
 
     def test_interrupted_commit_with_missing_path_is_held(self):
         self.capture()

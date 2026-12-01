@@ -15,7 +15,7 @@ A mismatched or missing credential key requires the matching protected backup. R
 Inspect the local archive for private retention directories with the following read-only command. Each may contain a file named `candidate` awaiting verification or an owner decision.
 
 ```sh
-docker compose exec zoom-capture find /data/archive -type d -name '.zc-retention-*'
+docker compose --env-file deployment.env exec zoom-capture find /data/archive -type d -name '.zc-retention-*'
 ```
 
 Keep the entire directory, preserve the current database, and take a complete stopped backup before handling a candidate manually. A restored filesystem can assign a different physical ID to a pending private candidate. Review both copies when the worker cannot reestablish ownership. [Backup and restore](BACKUP-AND-RESTORE.md)

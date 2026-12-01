@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS dropbox_restore_policy(id INTEGER PRIMARY KEY CHECK(i
 CREATE TABLE IF NOT EXISTS dropbox_folders(
  account TEXT NOT NULL, app_key TEXT NOT NULL, folder TEXT NOT NULL, folder_id TEXT NOT NULL,
  PRIMARY KEY(account,app_key,folder));
+CREATE TABLE IF NOT EXISTS dropbox_unknown(
+ working INTEGER NOT NULL, remote_id TEXT NOT NULL, path TEXT NOT NULL, path_key TEXT NOT NULL,
+ PRIMARY KEY(working,remote_id), UNIQUE(working,path_key));
+CREATE TABLE IF NOT EXISTS dropbox_inventory_source(id INTEGER PRIMARY KEY CHECK(id=1),folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dropbox_health(id INTEGER PRIMARY KEY CHECK(id=1),
  last_connection REAL, audit_requested INTEGER NOT NULL DEFAULT 0, unknown_remote INTEGER,
  cursor TEXT, audit_folder TEXT, audit_account TEXT, audit_app TEXT, inventory_count INTEGER DEFAULT 0,
@@ -80,10 +84,11 @@ def _same_path(a, b):
 
 
 class DropboxArchive:
-    def __init__(self, config, ledger, archive):
+    def __init__(self, config, ledger, archive, stopping=None):
         self.config = config
         self.ledger = ledger
         self.archive = archive
+        self.stopping = stopping
         with ledger.connection() as db:
             db.executescript(SCHEMA)
             db.execute("BEGIN IMMEDIATE")
@@ -100,6 +105,10 @@ class DropboxArchive:
         with self.ledger.connection() as db:
             db.execute("UPDATE dropbox_jobs SET " + ",".join(f"{name}=?" for name in fields) +
                        " WHERE object_key=?", (*fields.values(), key))
+
+    def _check_running(self):
+        if self.stopping and self.stopping():
+            raise DropboxError("Dropbox transfer paused for service shutdown. Resume from its durable queue.")
 
     def retry(self):
         with self.ledger.connection() as db:
@@ -164,7 +173,7 @@ class DropboxArchive:
         info = os.fstat(stream.fileno())
         if not self._owner(info, row) or not os.path.samestat(info, path.stat()):
             raise DropboxError("Local recording ownership changed. Keep the file for administrator review.", "action")
-        sha256, content_hash, size = hashes(stream)
+        sha256, content_hash, size = hashes(stream, check=self._check_running)
         if size != row["size"] or sha256 != row["sha256"]:
             raise DropboxError("The local recording differs from its verification receipt.", "verification")
         stream.seek(0)
@@ -321,10 +330,23 @@ class DropboxArchive:
                             if job["commit_started"]:
                                 raise DropboxError(AMBIGUOUS, "action")
                             self._update(key, status="uploading")
+                            def checkpoint(session, offset):
+                                self._update(key, session_id=session, upload_offset=offset)
+                                self._check_running()
+
+                            def before_commit():
+                                self._check_running()
+                                current = self.config.get_dropbox()
+                                if not current["enabled"] or any(current[k] != cfg[k] for k in ("account_id","app_key","root")):
+                                    raise DropboxError("Dropbox destination changed. Review pending work and retry.", "action")
+                                self._update(key, commit_started=1)
                             try:
-                                result = client.upload(stream, job["bytes"], job["destination"], job["session_id"], job["upload_offset"],
-                                    lambda session, offset: self._update(key, session_id=session, upload_offset=offset),
-                                    lambda: self._update(key, commit_started=1))
+                                # Dropbox creates missing ancestors for path-based uploads. Anchor the commit to
+                                # the verified folder's stable ID so a concurrent rename cannot recreate its old path.
+                                target = (folder_id + job["destination"][len(job["folder"]):]
+                                          if job["folder"] else job["destination"])
+                                result = client.upload(stream, job["bytes"], target, job["session_id"], job["upload_offset"],
+                                    checkpoint, before_commit)
                             except DropboxError as exc:
                                 if exc.kind in ("action", "missing", "session", "conflict", "throttle"):
                                     self._update(key, commit_started=0)
@@ -385,18 +407,42 @@ class DropboxArchive:
             page = client.call("files/list_folder", {"path": folder, "recursive": True, "limit": 500})
         if not isinstance(page.get("entries"), list) or not isinstance(page.get("has_more"), bool) or not page.get("cursor"):
             raise DropboxError("Dropbox did not return a complete folder inventory.")
-        unknown = health["inventory_count"] if continuing else 0
+        if continuing and page["has_more"] and page["cursor"] == health["cursor"]:
+            raise DropboxError("Dropbox repeated its inventory cursor. The previous inventory was retained.")
         with self.ledger.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = db.execute("SELECT cursor,audit_after,audit_requested FROM dropbox_health").fetchone()
+            if tuple(state) != (health["cursor"],health["audit_after"],health["audit_requested"]):
+                return  # A newer administrator request superseded this page during the network read.
+            # Keep the completed inventory visible while building an independent paginated snapshot.
+            if not continuing:
+                db.execute("DELETE FROM dropbox_unknown WHERE working=1")
             for entry in page["entries"]:
-                if entry.get(".tag") != "file":
+                if not isinstance(entry,dict):
+                    raise DropboxError("Dropbox returned an incomplete folder inventory.")
+                kind = entry.get(".tag")
+                if kind == "folder":
                     continue
+                path = entry.get("path_display") or (entry.get("path_lower") if kind == "deleted" else None)
+                if not isinstance(path,str) or not path.startswith("/"):
+                    raise DropboxError("Dropbox did not identify an inventory item. The previous inventory was retained.")
+                path_key = entry.get("path_lower") or path.casefold()
+                if kind == "deleted":
+                    db.execute("""DELETE FROM dropbox_unknown WHERE working=1
+                        AND (path_key=? OR substr(path_key,1,length(?)+1)=?||'/')""", (path_key,path_key,path_key))
+                    continue
+                identifier = entry.get("id")
+                if kind != "file" or not isinstance(identifier,str) or not identifier.startswith("id:"):
+                    raise DropboxError("Dropbox did not identify an inventory item. The previous inventory was retained.")
+                db.execute("DELETE FROM dropbox_unknown WHERE working=1 AND (remote_id=? OR path_key=?)",
+                           (identifier,path_key))
                 known = db.execute("SELECT 1 FROM dropbox_jobs WHERE account=? AND app_key=? AND remote_id=?",
-                                   (cfg["account_id"], cfg["app_key"], entry.get("id"))).fetchone()
+                                   (cfg["account_id"], cfg["app_key"], identifier)).fetchone()
                 if known:
                     continue
                 # A commit may have reached Dropbox before SQLite captured its stable ID.
                 # Match the full embedded identity plus receipt. Never adopt by size or audio hash alone.
-                suffix = re.search(r"-([a-f0-9]{64})\.m4a$", entry.get("name", ""), re.I)
+                suffix = re.search(r"-([a-f0-9]{64})\.m4a$", path.rsplit("/",1)[-1], re.I)
                 candidate = None
                 if suffix:
                     candidate = db.execute("""SELECT * FROM dropbox_jobs WHERE object_key=? AND account=?
@@ -407,8 +453,13 @@ class DropboxArchive:
                     db.execute("""UPDATE dropbox_jobs SET remote_id=?,retry_at=0,status='awaiting_verification'
                         WHERE object_key=?""", (entry["id"], candidate["object_key"]))
                 else:
-                    unknown += 1
+                    db.execute("INSERT INTO dropbox_unknown VALUES(1,?,?,?)", (identifier,path,path_key))
             more = page["has_more"]
+            unknown = db.execute("SELECT count(*) FROM dropbox_unknown WHERE working=1").fetchone()[0]
+            if not more:
+                db.execute("DELETE FROM dropbox_unknown WHERE working=0")
+                db.execute("UPDATE dropbox_unknown SET working=0 WHERE working=1")
+                db.execute("INSERT OR REPLACE INTO dropbox_inventory_source VALUES(1,?)",(folder,))
             db.execute("""UPDATE dropbox_health SET cursor=?,audit_folder=?,audit_account=?,audit_app=?,
                 inventory_count=?,unknown_remote=CASE WHEN ? THEN unknown_remote ELSE ? END,
                 audit_requested=?,inventory_error=NULL,audit_after=?""",
@@ -439,7 +490,9 @@ class DropboxArchive:
                 WHERE account=? AND app_key=? AND root=? AND retry_at<=?
                 ORDER BY retry_at, rowid LIMIT 1""", (cfg["account_id"],cfg["app_key"],local,time.time())).fetchone()
             health = db.execute("SELECT * FROM dropbox_health").fetchone()
-        audit = health["audit_after"] <= time.time()
+        changed = (health["audit_folder"],health["audit_account"],health["audit_app"]) != (
+            cfg["root"],cfg["account_id"],cfg["app_key"])
+        audit = health["audit_after"] <= time.time() or changed and not health["inventory_error"]
         if health["service_after"] > time.time() or not job and not audit:
             return
         current = dict(job) if job else None
@@ -448,13 +501,21 @@ class DropboxArchive:
                 if client.account() != cfg["account_id"]:
                     raise DropboxError("Dropbox account identity changed. Reconnect the intended account.", "action")
                 self.connection_checked()
-                if current:
-                    self._process(current, root, client, cfg)
-                if audit:
-                    current = None
-                    self._inventory(client, cfg, health)
             except (DropboxError, OSError, KeyError, Timeout) as failure:
                 self._failure(current, failure)
+                return
+            if current:
+                try:
+                    self._process(current,root,client,cfg)
+                except (DropboxError,OSError,KeyError,Timeout) as failure:
+                    self._failure(current,failure)
+                    if isinstance(failure,DropboxError) and failure.kind == "throttle":
+                        return
+            if audit:
+                try:
+                    self._inventory(client,cfg,health)
+                except (DropboxError,OSError,KeyError,Timeout) as failure:
+                    self._failure(None,failure)
 
     def _failure(self, job, exc):
         error = exc if isinstance(exc, DropboxError) else DropboxError("Local archive or Dropbox metadata unavailable. Check storage and retry.")
@@ -480,6 +541,7 @@ class DropboxArchive:
         root = self.config.get_settings()["base_archive_path"]
         cfg = self.config.get_dropbox()
         with self.ledger.connection() as db:
+            db.execute("BEGIN")
             counts = dict(db.execute("SELECT status,count(*) FROM dropbox_jobs GROUP BY status"))
             rows = [dict(r) for r in db.execute("""SELECT object_key,destination,observed_path,status,error,bytes,retry_at,
                 (error IS ? OR error IS ?) AS ambiguous FROM dropbox_jobs ORDER BY (status='verified'),retry_at DESC,object_key
@@ -487,6 +549,11 @@ class DropboxArchive:
             pending, last = db.execute("""SELECT coalesce(sum(CASE WHEN status NOT IN ('verified','moved') THEN bytes END),0),
                 max(verified_at) FROM dropbox_jobs""").fetchone()
             health = dict(db.execute("SELECT last_connection,unknown_remote,inventory_error FROM dropbox_health").fetchone())
+            unknown_rows = [dict(r) for r in db.execute(
+                "SELECT path FROM dropbox_unknown WHERE working=0 ORDER BY path_key,remote_id LIMIT 100 OFFSET ?",
+                (max(0,offset),))]
+            unknown_total = db.execute("SELECT count(*) FROM dropbox_unknown WHERE working=0").fetchone()[0]
+            source = db.execute("SELECT folder FROM dropbox_inventory_source WHERE id=1").fetchone()
             local = self.archive._root_name(root) if root else ""
             downloaded, verified = db.execute("""SELECT count(*),coalesce(sum(status='verified'),0)
                 FROM archive_objects WHERE root=? AND last_verified IS NOT NULL""", (local,)).fetchone()
@@ -498,6 +565,7 @@ class DropboxArchive:
         except OSError:
             usage = None
         return dict(counts=counts, total_rows=sum(counts.values()), rows=rows, pending_bytes=pending, last_upload=last, **health,
+                    unknown_rows=unknown_rows,unknown_total_rows=unknown_total,unknown_folder=source[0] if source else None,
                     local_free=usage.free if usage else None, local_used=usage.used if usage else None,
                     storage_low=usage is not None and usage.free < STORAGE_RESERVE,
                     connection_warning=(f"{detached} recording(s) are bound to a different archive or Dropbox connection."
