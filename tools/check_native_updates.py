@@ -54,11 +54,11 @@ def main():
     # Security pages can be revised under an existing CVE. Continue to review
     # the actual vendor descriptions and branch fixes in SECURITY-MAINTENANCE.md.
     checks = [
-        ("OpenSSL advisory", "https://openssl-library.org/news/timeline/", advisory_date, "2026-11-24"),
+        ("OpenSSL advisory", "https://openssl-library.org/news/timeline/", advisory_date, "2026-12-01"),
         ("OpenSSL 3.5 release", "https://openssl-library.org/source/",
-         lambda doc: versions_matching(r"openssl-(3\.5\.\d+)\.tar\.gz\b", doc), "3.5.9"),
+         lambda doc: versions_matching(r"openssl-(3\.5\.\d+)\.tar\.gz\b", doc), "3.5.10"),
         ("OpenSSL 4.0 release", "https://openssl-library.org/source/",
-         lambda doc: versions_matching(r"openssl-(4\.0\.\d+)\.tar\.gz\b", doc), "4.0.3"),
+         lambda doc: versions_matching(r"openssl-(4\.0\.\d+)\.tar\.gz\b", doc), "4.0.4"),
         ("FFmpeg release", "https://ffmpeg.org/download.html",
          lambda doc: versions_matching(r"/releases/ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz\b", doc), "9.1"),
         ("FFmpeg 9.1 release", "https://ffmpeg.org/download.html",

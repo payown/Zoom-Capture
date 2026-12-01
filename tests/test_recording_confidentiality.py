@@ -11,8 +11,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from app import create_app
+from app import create_app, log_file_for
+from file_manager import ArchivePathError, checked_path
 from runtime_secrets import bootstrap_token, ENROLLMENT_SECONDS
+from werkzeug.exceptions import BadRequest
 
 
 INVENTORY = Path(__file__).resolve().parents[1] / "docs/docker/RECORDING-CONFIDENTIALITY.md"
@@ -223,3 +225,14 @@ class ConfidentialityTests(unittest.TestCase):
         os.link(self.cfg.config_path, self.root / "zoom_archival_20250115.log")
         for suffix in ("", "/download"):
             self.assertEqual(self.owner.get("/api/logs/20250115" + suffix).status_code, 403)
+
+    def test_file_selectors_validate_before_opening(self):
+        self.cfg.update_settings({"log_path": str(self.root)})
+        with self.app.test_request_context("/"):
+            self.assertEqual(log_file_for("20250115"), self.root / "zoom_archival_20250115.log")
+            for invalid in ("config.json", "../fixture", str(self.root / "fixture"), "２０２５０１１５"):
+                with self.subTest(selector=invalid), self.assertRaises(BadRequest):
+                    log_file_for(invalid)
+        for invalid in ("../fixture", str(self.root / "fixture")):
+            with self.subTest(relative=invalid), self.assertRaises(ArchivePathError):
+                checked_path(self.root, invalid)

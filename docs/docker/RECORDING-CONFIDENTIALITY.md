@@ -59,6 +59,16 @@ Each row covers a Flask rule. Every GET also supports HEAD. Flask supplies OPTIO
 
 ## Enrollment, sessions and operator recovery
 
+### Authorization evidence
+
+The independent offline review enumerated 42 protected rules from the installed Flask application. Fresh anonymous clients received 401 or the local login redirect on all 107 method-and-rule checks, including Flask's HEAD and OPTIONS handling. All 23 separate byte-range requests were denied. None of the fixture markers appeared in response bodies or headers. The authenticated owner received 200 from all 23 GET handlers, retrieved the intended account and log, and could export meeting data. The archive has no recording download endpoint.
+
+Permanent regression coverage compares the human-reviewed inventory above with Flask's runtime map. It exercises owner GETs and all protected writes, including mocked provider and scheduler actions, against synthetic accounts, meeting data, failed archive entries, a recovery candidate, Dropbox queue records, media and logs. The suite also checks closed sessions, enrollment races, direct requests to private filenames and browser headers. A separate review executed 29 offline transfer, transport, Dropbox dashboard and owner recovery tests. [Route matrix](../../tests/test_recording_confidentiality.py) · [Dropbox action tests](../../tests/test_dropbox_dashboard.py) · [HTTPS proxy tests](../../tests/test_dashboard_proxy.py)
+
+Four changes followed the review. Enrollment codes expire, logout revokes the browser session on the server, static delivery accepts only shipped asset names and rejects linked entries, and the Docker path test enforces the configured mount before creating its probe. The SSH and dual-stack checks exercise a disposable Linux host. A real VPS firewall, public proxy, Dropbox ACL, or previously distributed copy requires its own verification.
+
+### Password and session lifecycle
+
 Run `setup-code` in the service container. Each generated code expires after 15 minutes. Concurrent valid codes authorize a single first-owner claim under the configuration lock. Enrollment closes immediately on success. After an upgrade, generate a fresh code if setup is pending. The password accepts 12–1024 characters and uses a salted scrypt verifier. A successful legacy login upgrades its verifier. Sign-in and enrollment each allow ten requests per source IP per minute. The limiter uses process memory, so clients sharing a tunnel or proxy address can share its allowance. Wait one window before trying again. Recovery uses the stopped service's local interactive terminal and the storage owner lock. There is no web password-reset workflow. [Recovery commands](SECURITY.md#recover-a-forgotten-dashboard-passphrase)
 
 Each login receives an independent random identifier. The private configuration stores its digest and absolute 12-hour expiry. Logout revokes that session, including other copies of its cookie. Other signed-in devices remain active. Password reset clears all sessions. An upgrade from the previous cookie format requires signing in again. Restoring both the registry and signing key can restore the snapshot's still-unexpired sessions. Reset the owner password on the stopped restored instance before opening access. Backups and their independent witnesses require restricted storage. [Restore procedure](BACKUP-AND-RESTORE.md)
