@@ -8,6 +8,7 @@ import unicodedata
 import uuid
 
 import requests
+from provider_http import ProviderSession
 
 
 BLOCK = 4 * 1024 * 1024
@@ -54,23 +55,19 @@ def validate_root(value):
     return "/".join(parts)
 
 
-def _session():
-    client = requests.Session()
-    client.trust_env = False  # Never replace explicit bearer tokens with ambient netrc authentication.
-    return client
-
-
 def _json(response):
     try:
         value = response.json()
         return value if isinstance(value, dict) else {}
     except ValueError:
         return {}
+    except requests.RequestException:
+        raise DropboxError("Dropbox response was interrupted. Progress is retained for retry.") from None
 
 
 def _token(session, fields):
     try:
-        response = session.post(TOKEN, data=fields, timeout=(10, 30), allow_redirects=False)
+        response = session.post(TOKEN, data=fields, timeout=(10, 30), allow_redirects=False, stream=True)
     except requests.RequestException:
         raise DropboxError("Dropbox authorization service is unavailable. Retry later.") from None
     with response:
@@ -92,6 +89,8 @@ def _tags(error):
 
 def _failure(response):
     code = response.status_code
+    if 300 <= code < 400:
+        return DropboxError("Dropbox returned an unexpected redirect. Check the service and retry.")
     tags = set(_tags(_json(response).get("error")))
     if code == 429:
         try:
@@ -122,7 +121,7 @@ class DropboxClient:
     def __init__(self, app_key, refresh_token):
         self.app_key = app_key
         self.refresh_token = refresh_token
-        self.session = _session()
+        self.session = ProviderSession()
         self.token = None
         self.expires = 0
 
@@ -131,7 +130,7 @@ class DropboxClient:
 
     @staticmethod
     def exchange_code(app_key, code, verifier):
-        with _session() as session:
+        with ProviderSession() as session:
             data = _token(session, {"grant_type": "authorization_code", "client_id": app_key,
                                     "code": code, "code_verifier": verifier})
         if not all(isinstance(data.get(k), str) and data[k] for k in ("account_id", "refresh_token")):
@@ -158,7 +157,8 @@ class DropboxClient:
                 headers.update({"Content-Type": "application/octet-stream", "Dropbox-API-Arg": json.dumps(arg, ensure_ascii=True)})
                 url, body = CONTENT + route, content
             try:
-                response = self.session.post(url, data=body, headers=headers, timeout=(10, 90), allow_redirects=False)
+                response = self.session.post(url, data=body, headers=headers, timeout=(10, 90),
+                                             allow_redirects=False, stream=True)
             except requests.RequestException:
                 raise DropboxError("Dropbox transfer was interrupted. Progress is retained for retry.") from None
             with response:

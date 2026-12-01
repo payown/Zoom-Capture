@@ -423,6 +423,13 @@ class ConfigManager:
     def get_accounts(self):
         return [self._decrypt_account(a) for a in self.load()["accounts"]]
 
+    def require_encrypted_grants(self):
+        stored = self.load()
+        grants = [account["client_secret"] for account in stored["accounts"]]
+        grants.extend(stored.get("dropbox", {}).get(field) for field in ("refresh_token", "oauth_verifier"))
+        if any(value and not value.startswith("enc:") for value in grants):
+            raise ConfigError("Provider credentials need encryption before backup. Run check-config on private state.")
+
     def get_account(self, account_id):
         return next((a for a in self.get_accounts() if a["id"] == account_id), None)
 

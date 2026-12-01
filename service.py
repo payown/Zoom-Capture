@@ -150,6 +150,9 @@ def main(argv=None):
 
     config_path = directory / "config.json"
     config = ConfigManager(config_path)
+    if (os.environ.get("ZOOM_CAPTURE_CONTAINER") == "1" and config_path.is_file()
+            and args.command in ("backup-state", "seal-backup")):
+        config.require_encrypted_grants()
     if args.command == "reset-owner-password":
         if os.environ.get("ZOOM_CAPTURE_CONTAINER") != "1":
             parser.error("Run owner recovery from the stopped Compose installation using its service identity.")

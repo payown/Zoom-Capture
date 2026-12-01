@@ -106,6 +106,7 @@ class DashboardProxyTests(unittest.TestCase):
             def do_POST(self):
                 received.append(self.path)
                 self.send_response(403)
+                self.send_header("Set-Cookie", "fixture=synthetic; Secure; Path=/")
                 self.end_headers()
 
             def log_message(self, *_):
@@ -142,6 +143,7 @@ class DashboardProxyTests(unittest.TestCase):
                 with self.assertRaises(error):
                     invoke()
                 self.assertEqual(received, [path])
+                self.assertFalse(list(session.cookies))
 
     def test_remote_https_owner_and_download(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

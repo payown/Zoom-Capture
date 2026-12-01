@@ -1,10 +1,50 @@
 """Defensive transport contracts exercised entirely with synthetic responses."""
 
 import unittest
+from io import BytesIO
+from pathlib import Path
+import tempfile
+import time
 from unittest.mock import MagicMock, patch
 
 import requests
+from dropbox_api import DropboxClient, DropboxError
 from zoom_api import ZoomClient, ZoomAuthError, ZoomAPIError
+
+
+class ProviderRedirectTests(unittest.TestCase):
+    def test_redirect_bodies_are_closed_unread_and_targets_stay_private(self):
+        zoom = ZoomClient("fixture", "fixture", "fixture")
+        dropbox = DropboxClient("fixture", "fixture")
+        authorized_dropbox = DropboxClient("fixture", "fixture")
+        authorized_dropbox.token = "fixture"
+        authorized_dropbox.expires = time.monotonic() + 60
+        self.addCleanup(zoom.close)
+        self.addCleanup(dropbox.close)
+        self.addCleanup(authorized_dropbox.close)
+        stage = Path(self.enterContext(tempfile.TemporaryDirectory())) / (".zc-" + "0"*20 + "-" + "1"*32 + ".part")
+        obtain_zoom_token = zoom.authenticate
+        self.enterContext(patch.object(zoom, "authenticate", return_value="fixture"))
+        requests_to_check = (
+            (obtain_zoom_token, ZoomAuthError),
+            (lambda: zoom._request_with_retry("GET", "https://api.zoom.us/v2/users"), ZoomAPIError),
+            (lambda: zoom.download_recording("https://zoom.us/recording", stage), ZoomAPIError),
+            (dropbox.account, DropboxError),
+            (authorized_dropbox.account, DropboxError),
+        )
+        for invoke, error in requests_to_check:
+            with self.subTest(invoke=invoke):
+                reply = requests.Response()
+                reply.status_code = 302
+                reply.headers["Location"] = "https://cdn.example.test/fixture-private"
+                reply.raw = MagicMock(spec=BytesIO)
+                reply.raw.read.side_effect = AssertionError("An unused redirect body was read.")
+                with patch("requests.adapters.HTTPAdapter.send", return_value=reply) as send, self.assertRaises(error) as rejected:
+                    invoke()
+                self.assertNotIn("fixture-private", str(rejected.exception))
+                reply.raw.close.assert_called_once()
+                send.assert_called_once()
+        self.assertFalse(stage.exists())
 
 
 class TransportTests(unittest.TestCase):

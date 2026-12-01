@@ -55,8 +55,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify scanner release
+        id: scanner
+        run: bash tests/container/scan.sh install
+      - name: Scan committed source for secrets
+        run: bash tests/container/scan.sh source-secrets
       - name: Build final production image
         id: build
+        if: ${{ !cancelled() }}
         run: |
           docker compose config --quiet
           touch templates/context-probe.html static/js/context-probe.js context_probe.py
@@ -76,14 +82,21 @@ jobs:
           stat -c '%s' "$RUNNER_TEMP/oci-first/zoom-capture.oci.tar" | jq '{oci_archive_bytes:.}' > evidence/transfer-size.json
           docker run --rm --network none --entrypoint python "$ZOOM_CAPTURE_IMAGE" -c \
             "from pathlib import Path; assert not list(Path('/app').rglob('*context-probe*')); assert not Path('/app/context_probe.py').exists()"
+      - name: Scan image layers and configuration for secrets
+        if: ${{ !cancelled() && steps.scanner.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: bash tests/container/scan.sh image-secrets
       - name: Inventory loaded runtimes and run qualification
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           mkdir -p evidence
           docker run --rm --network none "$ZOOM_CAPTURE_IMAGE" check-runtime | tee evidence/runtime.json
-      - name: Image vulnerability, component and secret scans
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: bash tests/container/scan.sh
+      - name: Scan all severities and verify SBOM coverage
+        if: ${{ !cancelled() && steps.scanner.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: bash tests/container/scan.sh inventory
+      - name: Require a disposition for every advisory
+        if: ${{ !cancelled() && steps.scanner.outcome == 'success' && steps.build.outcome == 'success' }}
+        run: python3 tests/container/check_dispositions.py evidence/vulnerabilities.json docs/docker/VULNERABILITY-DISPOSITIONS.md
       - name: Test real Compose lifecycle, offline recovery and restoration
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 tests/container/qualification.py

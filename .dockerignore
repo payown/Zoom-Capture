@@ -12,6 +12,7 @@
 !dropbox_dashboard.py
 !file_manager.py
 !log_storage.py
+!provider_http.py
 !runtime_check.py
 !runtime_secrets.py
 !scheduler.py

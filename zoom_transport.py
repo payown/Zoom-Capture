@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 import requests
+from provider_http import ProviderSession
 
 ZOOM_OAUTH_URL = "https://zoom.us/oauth/token"
 ZOOM_API_BASE = "https://api.zoom.us/v2"
@@ -43,6 +44,8 @@ def object_body(response):
         data = response.json()
     except (ValueError, TypeError):
         raise ZoomAPIError("Zoom returned invalid JSON. Discovery is incomplete.") from None
+    except requests.RequestException:
+        raise ZoomAPIError("Zoom response was interrupted. Discovery is incomplete.") from None
     if not isinstance(data, dict):
         raise ZoomAPIError("Zoom returned an unexpected response. Discovery is incomplete.")
     return data
@@ -60,8 +63,7 @@ class ZoomTransport:
         self._access_token = None
         self._token_expiry = 0
         self._base = ZOOM_API_BASE
-        self._session = requests.Session()
-        self._session.trust_env = False  # Use the provider grant and the installed CA bundle.
+        self._session = ProviderSession()
 
     def authenticate(self):
         if self._access_token and time.monotonic() < self._token_expiry:
@@ -73,6 +75,7 @@ class ZoomTransport:
                 headers={"Authorization": "Basic " + encoded},
                 data={"grant_type": "account_credentials", "account_id": self._account_id},
                 timeout=(10, 30),
+                stream=True,
                 allow_redirects=False,
             )
         except requests.RequestException:
@@ -118,7 +121,7 @@ class ZoomTransport:
                 **kwargs.get("headers", {}),
                 "Authorization": "Bearer " + self.authenticate(),
             }
-            options = {**kwargs, "headers": headers, "timeout": (10, 30), "allow_redirects": False}
+            options = {**kwargs, "headers": headers, "timeout": (10, 30), "allow_redirects": False, "stream": True}
             # Authenticate may have selected the tenant's documented Zoom cluster.
             endpoint = self._base + url[len(ZOOM_API_BASE) :]
             try:
@@ -136,7 +139,7 @@ class ZoomTransport:
                     if scope:
                         try:
                             error_code = response.json().get("code")
-                        except (ValueError, AttributeError):
+                        except (ValueError, AttributeError, requests.RequestException):
                             error_code = None
                         if error_code in (4700, 4711):
                             raise ZoomAPIError(

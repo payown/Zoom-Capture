@@ -131,11 +131,7 @@ def verify_state(state, *, creating=False):
     cfg = ConfigManager(state / "config.json")
     cfg.verify_database(offline_snapshot=True)
     if creating:
-        stored = cfg.load()
-        grants = [account["client_secret"] for account in stored["accounts"]]
-        grants.extend(stored.get("dropbox", {}).get(field) for field in ("refresh_token", "oauth_verifier"))
-        if any(value and not value.startswith("enc:") for value in grants):
-            raise ValueError("Provider credentials need encryption before backup. Run check-config on private state.")
+        cfg.require_encrypted_grants()
     cfg.get_accounts()
     cfg.get_dropbox(secrets=True)
 

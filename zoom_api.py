@@ -271,7 +271,10 @@ class ZoomClient(ZoomTransport):
                         location = response.headers.get("Location")
                         if not location:
                             raise ZoomAPIError("Recording redirect has no destination")
-                        current = urljoin(current, location)
+                        try:
+                            current = urljoin(current, location)
+                        except (TypeError, ValueError, UnicodeError):
+                            raise ZoomAPIError("Recording redirect has an invalid destination.") from None
                         host = self._media_host(current, redirect=True)
                         send_bearer = send_bearer and host == initial
                         redirects += 1

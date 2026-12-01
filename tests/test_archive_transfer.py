@@ -49,6 +49,10 @@ class TransferTests(unittest.TestCase):
         with self.assertRaises(ZoomAPIError):
             self.client.download_recording(self.url, self.stage)
         self.assertEqual(self.get.call_count, 1)
+        self.get.return_value = response(302, {"Location": "https://[fixture-private"})
+        with self.assertRaises(ZoomAPIError) as caught:
+            self.client.download_recording(self.url, self.stage)
+        self.assertNotIn("fixture-private", str(caught.exception))
 
     def test_refuses_existing_file_and_public_filename(self):
         self.get.return_value = response()
