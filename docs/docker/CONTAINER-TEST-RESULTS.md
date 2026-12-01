@@ -1,5 +1,13 @@
 # Docker qualification record
 
+## Container hardening and provider-boundary checks
+
+At `9a7e0ce7742171733303c2d55396a5b8cb788aaa`, both native Linux runners passed the production Compose confinement checks, SIGKILL recovery, disk exhaustion, offline Dropbox commit reconciliation, authentication, cold backup/restore and two-image rollback. Each passed 221 application tests with two platform skips. Each produced byte-identical independent OCI exports and a matching ordinary Compose runtime manifest. The image and source secret checks passed. Trivy's vulnerability JSON and SBOM included all 72 installed Debian packages and all 31 pinned Python distributions on each architecture. [Native qualification and artifacts](https://github.com/payown/Zoom-Capture/actions/runs/46576645011) · [Unfiltered evidence and counts](IMAGE-SCAN.md)
+
+The six regression jobs each ran 221 tests across Python 3.12 and 3.13 on Linux, Windows and macOS. Linux and Windows skipped two platform-specific cases per job. The Chromium jobs exercised 19 keyboard, WCAG and narrow-screen views against the standalone and container fixtures. The three regression controls detected the expected deliberately broken behaviors. An independent Windows run from a clean Git export also completed 221 tests with two skips. Human speech output, Pi thermal/load performance, VPS network exposure and tenant acceptance still require the actual deployment environment. [Cross-platform and browser results](https://github.com/payown/Zoom-Capture/actions/runs/46576644920) · [Administrator actions](REMAINING-USER-ACTIONS.md)
+
+Independent review found that Requests prepared a subsequent request even with automatic redirects disabled, and that state-only backup commands needed the same plaintext-grant check as a complete Docker snapshot. The corrected provider session leaves redirect bodies unread, rejects ambient credentials/cookies and gives the media downloader sole control over redirects. The review also split secret checks from SBOM processing and added a gate for lost package coverage. The native and regression runs above include these corrections.
+
 The workstation used for this change runs Windows and has no local Docker CLI. Native Linux GitHub runners build and execute the production image separately for AMD64 and ARM64. The workflow retains the actual runtime inventory, CycloneDX SBOM and all-severity Trivy JSON per successful build for 30 days. Keep a private copy of the evidence with the selected image ID when approving a host.
 
 ## First candidate

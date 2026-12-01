@@ -53,6 +53,7 @@ for name, version, url, sha256 in [
 inventory = json.loads(Path("evidence/runtime.json").read_text())
 for name, version, origin in (
     ("cpython", inventory["python"], "Docker Official Image for Python"),
+    ("expat", inventory["expat"].removeprefix("expat_"), "Reported by the CPython pyexpat extension"),
     ("openssl", inventory["cryptography_openssl"].split()[1], "Embedded in PyCA cryptography wheel"),
 ):
     purl = f"pkg:generic/{name}@{version}"

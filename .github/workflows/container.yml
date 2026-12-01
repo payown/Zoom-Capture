@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   dependencies:
-    name: Python advisories and base image updates
+    name: Python, native and base image review
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -18,6 +18,9 @@ jobs:
           persist-credentials: false
       - name: Check every pinned application and test dependency against PyPI
         run: python3 tools/check_dependencies.py --include-dev
+      - name: Check upstream native advisory and release records
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_native_updates.py
       - name: Compare the pinned base with the current tag and supported patch series
         if: ${{ !cancelled() }}
         shell: bash

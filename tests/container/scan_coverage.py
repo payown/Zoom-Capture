@@ -23,7 +23,7 @@ def check_coverage(dpkg_status):
         raise ValueError("Incomplete installed Debian inventory")
     components = json.loads((evidence / "sbom.json").read_text())["components"]
     for expected, kind, purl in ((debian, "debian", "pkg:deb/debian/"), (python, "python-pkg", "pkg:pypi/")):
-        # Trivy stores Debian epochs and revisions separately in Version. Its ID retains the dpkg version.
+        # Trivy splits Debian versions into Epoch, Version and Release. Its ID retains the full dpkg version.
         packages = [p for result in report["Results"] if result["Type"] == kind for p in result.get("Packages", [])]
         if kind == "debian":
             scanned = {package(*p["ID"].rsplit("@", 1)) for p in packages}
