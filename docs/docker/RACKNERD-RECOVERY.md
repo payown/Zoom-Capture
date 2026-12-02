@@ -1,6 +1,6 @@
 # RackNerd backup, restore and rollback
 
-The VPS has one 100 GB disk and no separate encrypted backup mount. Create a fresh LUKS2-encrypted file for each backup, copy the closed file off the VPS, and verify it on an independent recovery machine. Its contents include the owner login, both application keys, configuration, SQLite history, upload receipts, logs, recordings and a copy of the exact rollback image. Anyone who opens the volume can use the grants inside. Keep the recovery passphrase and the two SHA-256 witnesses in an independent password manager or offline escrow accessible after losing the VPS and Dropbox account. [Ubuntu LUKS format manual](https://manpages.ubuntu.com/manpages/resolute/man8/cryptsetup-luksFormat.8.html)
+The VPS has 100 GB of storage and no separate encrypted backup mount. Create a fresh LUKS2-encrypted file for each backup, copy the closed file off the VPS, and verify it on an independent recovery machine. Its contents include the owner login, both application keys, configuration, SQLite history, upload receipts, logs, recordings and a copy of the exact rollback image. Anyone who opens the volume can use the grants inside. Keep the recovery passphrase and the two SHA-256 witnesses in an independent password manager or offline escrow accessible after losing the VPS and Dropbox account. [Ubuntu LUKS format manual](https://manpages.ubuntu.com/manpages/resolute/man8/cryptsetup-luksFormat.8.html)
 
 ## Prepare encrypted space
 
@@ -43,7 +43,8 @@ trap 'lock_backup || echo "Check the printed mount and mapping immediately." >&2
 trap 'exit 1' HUP INT TERM
 sudo mkfs.ext4 -q "/dev/mapper/$MAP"
 sudo mount -o nodev,nosuid,noexec "/dev/mapper/$MAP" "$MNT"
-test "$(findmnt -nro MAJ:MIN --mountpoint "$MNT")" = "$(lsblk -dnro MAJ:MIN "/dev/mapper/$MAP" | xargs)"
+sudo chmod 0700 "$MNT"
+test "$(sudo findmnt -nro MAJ:MIN --mountpoint "$MNT")" = "$(lsblk -dnro MAJ:MIN "/dev/mapper/$MAP" | xargs)"
 sudo install -d -m 0700 -o 10001 -g 10001 "$MNT/snapshot"
 sudo install -m 0600 deployment.env "$MNT/deployment.env"
 git archive "$REV" | sudo tee "$MNT/source.tar" >/dev/null
