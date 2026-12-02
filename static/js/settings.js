@@ -1,6 +1,13 @@
 'use strict';
 
 const settingsForm = document.getElementById('settingsForm');
+settingsForm.addEventListener('input', event => {
+    const message = document.getElementById(event.target.id + 'Error');
+    if (message) {
+        event.target.removeAttribute('aria-invalid');
+        message.textContent = '';
+    }
+});
 function currentSettings() {
     const data = Object.fromEntries(new FormData(settingsForm));
     for (const field of ['history_days', 'reconciliation_days', 'participant_retention_days']) {
@@ -31,7 +38,16 @@ settingsForm.addEventListener('submit', async event => {
         }
         status.textContent = 'Settings saved.';
     } catch (error) {
-        status.textContent = error.message;
+        const field = settingsForm.elements.namedItem(error.field || '');
+        const message = field && document.getElementById(field.id + 'Error');
+        if (message) {
+            status.textContent = 'Review ' + field.labels[0].textContent.trim() + ' and save again.';
+            field.setAttribute('aria-invalid','true');
+            message.textContent = error.message;
+            field.focus();
+        } else {
+            status.textContent = error.message;
+        }
     } finally {
         save.removeAttribute('aria-disabled');
     }

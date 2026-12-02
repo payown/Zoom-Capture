@@ -2,31 +2,43 @@
 {% block title %}Settings - Zoom Capture{% endblock %}
 {% block content %}
 <h1>Settings</h1>
+<details id="runtimeHelp"><summary>Check runtime readiness on the service computer</summary>
+<p>For the VPS, sign in over SSH, change directory to <code>/opt/zoom-capture</code>, then run
+<code>sudo docker compose --env-file deployment.env exec -T zoom-capture python service.py check-runtime</code>.
+Review outstanding security findings and the qualified image with the operator. Keep the service in offline inspection while live access is on hold.</p></details>
+<details id="backupHelp"><summary>Prepare a backup and test restoration</summary>
+<p>Pause scheduling, wait for current jobs to finish, then stop the service. On the host, create a stopped snapshot of state, archive and logs on encrypted storage.
+Include private keys, configuration, SQLite, receipts and recordings. Store the image identity, deployment environment, independent verification digest and recovery keys securely.</p>
+<p>Keep an independent encrypted copy off the server. Restore it to empty directories and run the service in offline inspection.
+Confirm administrator access, account settings, verified file counts and sample hashes. Keep SQLite on local storage while the service runs.</p></details>
 <form id="settingsForm" data-revision="{{ settings.revision|tojson|forceescape }}">
-<fieldset><legend>Service directories</legend>
+<fieldset id="storageSettings"><legend>Service directories</legend>
 <p>Enter absolute directory paths on the service computer. Use directories writable by the service user.</p>
 <p><label for="baseArchivePath">Base Archive Path</label>
-<input id="baseArchivePath" name="base_archive_path" value="{{ settings.base_archive_path }}"></p>
-<p><label for="logPath">Log Path</label><input id="logPath" name="log_path" value="{{ settings.log_path }}"></p>
+<input id="baseArchivePath" name="base_archive_path" value="{{ settings.base_archive_path }}" aria-describedby="baseArchivePathError"><span id="baseArchivePathError"></span></p>
+<p><label for="logPath">Log Path</label><input id="logPath" name="log_path" value="{{ settings.log_path }}" aria-describedby="logPathError"><span id="logPathError"></span></p>
 <button type="button" id="testPaths">Test Paths</button>
 <p role="status" id="pathTestResult" aria-atomic="true"></p></fieldset>
-<fieldset><legend>Schedule and discovery</legend>
+<fieldset id="discoverySettings"><legend>Schedule and discovery</legend>
+<p>The daily time uses the time zone below. Saving it leaves scheduling under the <a href="/#scheduling">dashboard scheduling controls</a>.</p>
 <p><label for="runTime">Scheduled Run Time</label>
 <input type="time" required id="runTime" name="run_time" value="{{ settings.run_time }}"></p>
 <p><label for="timezone">Time zone</label>
-<input required id="timezone" name="timezone" value="{{ settings.timezone }}" aria-describedby="zoneHint">
-<span id="zoneHint">Enter an IANA name such as America/Los_Angeles or UTC.</span></p>
+<input required id="timezone" name="timezone" value="{{ settings.timezone }}" aria-describedby="zoneHint timezoneError">
+<span id="zoneHint">Enter an IANA name such as America/Los_Angeles or UTC.</span><span id="timezoneError"></span></p>
 <p><label for="reconciliationDays">Days to recheck for late recordings</label>
-<input id="reconciliationDays" type="number" required min="1" max="3650" name="reconciliation_days" value="{{ settings.reconciliation_days }}"></p>
+<input id="reconciliationDays" type="number" required min="1" max="3650" name="reconciliation_days" value="{{ settings.reconciliation_days }}" aria-describedby="recentHelp">
+<span id="recentHelp">Each reconciliation revisits this many recent UTC dates for recordings that finished processing late.</span></p>
 <p><label for="historyDays">Historical reconciliation window (days)</label>
-<input id="historyDays" type="number" required min="1" max="3650" name="history_days" value="{{ settings.history_days }}"></p>
+<input id="historyDays" type="number" required min="1" max="3650" name="history_days" value="{{ settings.history_days }}" aria-describedby="historyHelp">
+<span id="historyHelp">This lookback sets how far into the past to search. A manual history run searches that window, and scheduled runs rotate through older dates.</span></p>
 </fieldset>
 <fieldset><legend>Participant data</legend>
 <p><input type="checkbox" id="collectParticipants" name="collect_participants" {% if settings.collect_participants %}checked{% endif %}>
 <label for="collectParticipants">Collect participant attendance</label></p>
 <p><label for="retention">Attendance retention (days)</label>
 <input id="retention" type="number" min="1" max="3650" required name="participant_retention_days" value="{{ settings.participant_retention_days }}"
-aria-describedby="retentionHint"><span id="retentionHint">Shortening retention removes older attendance rows on save.</span></p></fieldset>
+aria-describedby="retentionHint"><span id="retentionHint">Shortening retention removes older participant attendance rows on save. Audio recordings have a separate retention policy on the Dropbox page.</span></p></fieldset>
 <button type="submit">Save Settings</button><p id="settingsResult" role="status" aria-atomic="true"></p>
 </form>
 {% endblock %}

@@ -16,6 +16,7 @@ Each row covers a Flask rule. Every GET also supports HEAD. Flask supplies OPTIO
 | POST | `/api/setup` | Public | Required | Enrollment result | Claim first owner with local code and new password |
 | POST | `/logout` | Owner | Required | Login redirect | Revoke current session |
 | GET | `/` | Owner | No | Scheduler, coverage, account counts, archive and Dropbox summary | Read status |
+| GET | `/getting-started` | Owner | No | Setup milestones derived from local settings, job history and verification counts | Read setup progress |
 | GET | `/archive` | Owner | No | Indexed objects, dates, legacy entries and recovery candidates | Read inventory |
 | GET | `/accounts` | Owner | No | Account names, identifiers and host selection | Read accounts |
 | GET | `/settings` | Owner | No | Directories, schedule, time zone and retention | Read settings |

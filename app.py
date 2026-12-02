@@ -33,7 +33,7 @@ from flask_limiter.util import get_remote_address
 from werkzeug.local import LocalProxy
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from config_manager import AccountNameConflict, ConfigError, ConfigManager, CONFIG_PATH
+from config_manager import AccountNameConflict, ConfigError, ConfigManager, CONFIG_PATH, SettingError
 from file_manager import is_alias
 from log_storage import check_log_entry, log_directory, open_log_file
 from scheduler import SchedulerService
@@ -402,6 +402,7 @@ def mask_account(account):
             "last_successful_run",
             "host_mode",
             "host_ids",
+            "connection_test",
         )
         if field in account
     }
@@ -438,6 +439,35 @@ def dashboard():
         enabled_count=sum(bool(a.get("enabled")) for a in accounts),
         total_count=len(accounts),
         coverage_page=coverage_page_number(),
+    )
+
+
+@web.get("/getting-started")
+def getting_started():
+    settings = config_manager.get_settings()
+    root = settings["base_archive_path"]
+    accounts = [a for a in config_manager.load()["accounts"] if a.get("enabled", True)]
+    covered = [a for a in accounts if a.get("host_mode") == "all_active" or (
+        a.get("host_mode") == "selected" and a.get("host_ids")
+    )]
+    dropbox = config_manager.get_dropbox()
+    with scheduler_service.ledger.connection() as db:
+        # Look across retained jobs, including downloads followed by a later empty run.
+        manual_download = db.execute("""SELECT 1 FROM worker_runs WHERE state!='running'
+            AND json_extract(result,'$.kind')='manual' AND json_extract(result,'$.scope')='single_utc_day'
+            AND json_extract(result,'$.recordings_downloaded')>0 LIMIT 1""").fetchone() is not None
+        remote_receipts = db.execute("""SELECT count(*) FROM dropbox_jobs WHERE status='verified'
+            AND root=? AND app_key=? AND account=? AND folder=?""", (
+            scheduler_service.archive._root_name(root) if root else "", dropbox["app_key"],
+            dropbox["account_id"], dropbox["root"],
+        )).fetchone()[0] if dropbox["connected"] else 0
+    return render_template(
+        "getting_started.html", settings=settings, enabled=len(accounts), covered=len(covered),
+        tests_passed=sum((a.get("connection_test") or {}).get("passed") is True for a in covered),
+        archive_available=bool(root and Path(root).is_dir() and os.access(root, os.R_OK | os.W_OK | os.X_OK)),
+        verified=scheduler_service.archive.summary(root)["total_files"] if root else 0,
+        manual_download=manual_download, dropbox=dropbox, remote_receipts=remote_receipts,
+        scheduler_state=scheduler_service.get_status()["scheduler_state"],
     )
 
 
@@ -647,7 +677,10 @@ def api_test_account(account_id):
         result = client.test_connection(
             host_mode=account.get("host_mode"), host_ids=account.get("host_ids", [])
         )
-        return jsonify(success=result["discovery"] == "complete", **result)
+        passed = result["discovery"] == "complete" and result["hosts_checked"] > 0
+        if result["discovery"] == "complete" and not passed:
+            result["discovery"] = "incomplete"
+            result["errors"].append("No recording hosts were found. Check the active roster or choose a specific host.")
     except (ZoomAuthError, ZoomAPIError) as error:
         category = (
             "Authentication failed"
@@ -655,10 +688,13 @@ def api_test_account(account_id):
             else "Zoom connection failed"
         )
         logging.getLogger(__name__).warning("Credential test: %s", category)
-        return jsonify(success=False, authenticated=False, error=category)
-
+        passed = False
+        result = {"authenticated": False, "error": category + ". Check app activation, the three app credentials and connectivity to Zoom, then test again."}
     finally:
         client.close()
+    if not config_manager.record_zoom_test(account, passed):
+        return jsonify(error="This Zoom account changed during testing. Refresh Accounts and test the saved configuration."), 409
+    return jsonify(success=passed, **result)
 
 
 # --- Settings ---
@@ -693,13 +729,15 @@ def api_update_settings():
     for key in ("base_archive_path", "log_path"):
         if key in data and data[key] and not safe_directory(data[key]):
             return jsonify(
-                error=f"{key} must be an absolute directory without links or parent references."
+                error="Enter an absolute directory without links or parent references.", field=key,
             ), 400
     old = config_manager.get_settings()
     try:
         updated = config_manager.update_settings(
             data, precondition=edit_precondition("settings", tuple(data), expected)
         )
+    except SettingError as error:
+        return jsonify(error=str(error), field=error.field), 400
     except (ValueError, TypeError) as error:
         return jsonify(error=str(error)), 400
     if updated["participant_retention_days"] < old["participant_retention_days"]:

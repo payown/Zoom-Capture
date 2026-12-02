@@ -119,7 +119,7 @@ async function main() {
     await page.locator("#password").press("Enter");
     await page.waitForURL(origin + "/");
 
-    for (const [url,name] of [["/","Dashboard"],["/accounts","Accounts"],["/settings","Settings"],
+    for (const [url,name] of [["/","Dashboard"],["/getting-started","Getting Started"],["/accounts","Accounts"],["/settings","Settings"],
       ["/manual-run","Manual Run"],["/logs","Logs"],["/stats","Statistics"],["/archive","Archive"],
       ["/dropbox","Dropbox archive"]]) {
       await go(url);
@@ -130,6 +130,18 @@ async function main() {
         await hasText(page,"#appliedScope","UTC");
       }
       await scan(page,name);
+      if (url === "/getting-started") {
+        const steps = page.getByRole("main").getByRole("listitem");
+        assert.equal(await steps.count(),12);
+        await steps.filter({has:page.getByRole("heading",{name:"Zoom accounts and recording hosts"})})
+          .getByRole("link").press("Enter");
+        const guide = page.locator("#zoomGuide");
+        await guide.locator("summary").press("Enter");
+        assert.ok(await guide.getByRole("heading",{name:"Scopes used by Zoom Capture"}).isVisible());
+        await scan(page,"Zoom setup guide expanded");
+        await page.getByRole("navigation").getByRole("link",{name:"Getting Started"}).press("Enter");
+        await hasText(page,"main","2 of 2 enabled accounts have recording hosts selected");
+      }
       if (url === "/dropbox") {
         await page.getByLabel("Dropbox app key").fill("fixtureappkey");
         await keyboardActivate(page.getByText("Use a one-time code instead", {exact:true}));
@@ -197,6 +209,13 @@ async function main() {
       if (url === "/settings") {
         await keyboardActivate(page.getByRole("button",{name:"Test Paths"}));
         await hasText(page,'#pathTestResult[role="status"]',".+");
+        const zone = page.getByLabel("Time zone",{exact:true});
+        await zone.fill("Not-A-Zone");
+        await page.getByRole("button",{name:"Save Settings"}).press("Enter");
+        await hasText(page,"#timezoneError","Enter a time zone");
+        assert.ok(await zone.evaluate(el => el === document.activeElement && el.getAttribute("aria-invalid") === "true"));
+        await zone.fill("UTC");
+        assert.equal(await zone.getAttribute("aria-invalid"),null);
       }
       if (url === "/logs") {
         await hasText(page,"#logContent","INFO fixture started");
@@ -275,6 +294,7 @@ async function main() {
     await hasText(page,"#jobSummary","partially successful");
     await scan(page,"Manual Run / terminal partial result");
     await require("./round2.cjs")(page,context,origin,password,first,scan);
+    await require("./oauth.cjs")(browser, origin, password, scan);
     assert.deepEqual(externalRequests, [], "Unexpected external browser requests");
     assert.deepEqual(pageErrors, [], "Application JavaScript errors");
     assert.deepEqual(findings, [], "WCAG rule or narrow viewport regressions");

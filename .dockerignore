@@ -32,6 +32,7 @@ templates/**
 !templates/base.html
 !templates/dashboard.html
 !templates/dropbox.html
+!templates/getting_started.html
 !templates/dropbox_return.html
 !templates/login.html
 !templates/logs.html
