@@ -132,6 +132,7 @@ async function main() {
       await scan(page,name);
       if (url === "/dropbox") {
         await page.getByLabel("Dropbox app key").fill("fixtureappkey");
+        await keyboardActivate(page.getByText("Use a one-time code instead", {exact:true}));
         await page.getByRole("button",{name:"Prepare authorization"}).press("Enter");
         await page.getByLabel("One-time Dropbox authorization code").waitFor();
         const link = new URL(await page.locator("#authorizeDropbox").getAttribute("href"));

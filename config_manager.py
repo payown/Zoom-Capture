@@ -290,10 +290,14 @@ class ConfigManager:
         with self._lock:
             yield self.get_dropbox(secrets=True)
 
-    def update_dropbox(self, updates, *, revision):
+    def update_dropbox(self, updates, *, revision, owner_session=None):
         """Apply one authenticated edit only if the config has not changed meanwhile."""
         with self._lock:
             config = self._read()
+            if owner_session is not None:
+                expires = config.get("auth", {}).get("sessions", {}).get(owner_session, 0)
+                if expires <= time.time():
+                    raise ConfigError("Your sign-in expired. Sign in and start a new Dropbox authorization.")
             old = DROPBOX_DEFAULTS | config.get("dropbox", {})
             if revision != old["revision"]:
                 raise ConfigError("Dropbox settings changed. Reload the page and review them before trying again.")

@@ -27,8 +27,9 @@ function handleDropbox(id, action) {
         changingDropbox = true;
         showToast("Processing Dropbox request…");
         try {
-            await action();
+            await action(event);
         } catch (error) {
+            if (id === "connectDropbox") document.getElementById("restartDropbox").hidden = false;
             const expired = error.status === 401;
             if (expired) {
                 dropboxCode.value = "";
@@ -42,9 +43,17 @@ function handleDropbox(id, action) {
     });
 }
 
-handleDropbox("prepareDropbox", async () => {
-    const response = await dropboxPost("authorization", {app_key: document.getElementById("dropboxKey").value.trim()});
+handleDropbox("prepareDropbox", async event => {
+    document.getElementById("restartDropbox").hidden = true;
+    const manual = event.submitter?.id === "prepareManual";
+    const response = await dropboxPost("authorization", {
+        app_key: document.getElementById("dropboxKey").value.trim(), mode: manual ? "manual" : "browser"
+    });
     dropboxCode.value = "";
+    if (!manual) {
+        location.assign(response.authorization_url);
+        return;
+    }
     const link = document.getElementById("authorizeDropbox");
     link.href = response.authorization_url;
     steps.hidden = false;
@@ -57,7 +66,8 @@ handleDropbox("connectDropbox", async () => {
     dropboxCode.value = "";
     const response = await dropboxPost("connect", {code});
     steps.hidden = true;
-    document.getElementById("connectionState").textContent = "Connected";
+    document.getElementById("connectionState").textContent = "Grant saved for Dropbox account " + response.account_id + ".";
+    document.getElementById("connectDropboxBrowser").textContent = "Reauthorize Dropbox";
     document.getElementById("disconnectDropbox").disabled = false;
     document.getElementById("dropboxRoot").focus();
     showToast(response.message);
@@ -66,6 +76,7 @@ handleDropbox("connectDropbox", async () => {
 handleDropbox("disconnectDropbox", async () => {
     const response = await dropboxPost("disconnect");
     document.getElementById("connectionState").textContent = "Disconnected";
+    document.getElementById("connectDropboxBrowser").textContent = "Connect to Dropbox";
     document.getElementById("disconnectDropbox").disabled = true;
     dropboxPolicy.elements.enabled.checked = false;
     dropboxPolicy.elements.retention.value = "keep";
@@ -81,7 +92,7 @@ for (const [id, write] of [["testDropbox", false], ["writeDropbox", true]]) {
         const info = await dropboxPost("test", {root: dropboxPolicy.elements.root.value, write});
         const usage = info.used == null ? "" : " Used " + formatBytes(info.used) + ".";
         const total = info.allocated == null ? "" : " Allocated " + formatBytes(info.allocated) + ".";
-        showToast(info.message + usage + total);
+        showToast(info.message + " Account " + info.account_id + ". Destination " + info.destination + "." + usage + total);
     });
 }
 

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from dropbox_api import BLOCK, CHUNK, DropboxClient, DropboxError, _failure, hashes, validate_root
+from dropbox_api import BLOCK, CHUNK, SCOPES, TOKEN, DropboxClient, DropboxError, _failure, hashes, validate_root
 
 
 def response(code, body, headers=None):
@@ -54,6 +54,29 @@ class DropboxAPITests(unittest.TestCase):
                 self.assertNotIn("fixture-token", str(error.exception))
                 self.assertIsNone(self.client.token)
                 self.assertEqual(self.post.call_count, 1)
+
+    def test_browser_exchange_fields_scopes_and_revoked_grant_errors(self):
+        uri = "http://localhost:5500/oauth/dropbox/callback"
+        grant = {"account_id":"fixture", "refresh_token":"synthetic-refresh", "scope":SCOPES}
+        with patch("dropbox_api.ProviderSession.post", return_value=response(200, grant)) as post:
+            result = DropboxClient.exchange_code("fixture-app", "fixture-code", "fixture-verifier", redirect_uri=uri)
+            self.assertEqual(set(result), {"account_id", "refresh_token"})
+            self.assertEqual(post.call_args.args, (TOKEN,))
+            self.assertEqual(post.call_args.kwargs["data"], {
+                "grant_type":"authorization_code", "client_id":"fixture-app", "code":"fixture-code",
+                "code_verifier":"fixture-verifier", "redirect_uri":uri,
+            })
+            self.assertFalse(post.call_args.kwargs["allow_redirects"])
+            post.return_value = response(200, grant | {"scope":SCOPES + " sharing.write"})
+            with self.assertRaisesRegex(DropboxError, "permissions"):
+                DropboxClient.exchange_code("fixture-app", "fixture-code", "fixture-verifier")
+            self.assertNotIn("redirect_uri", post.call_args.kwargs["data"])
+        self.post.return_value = response(400, {"error":"invalid_grant", "error_description":"sensitive fixture"})
+        with self.assertRaisesRegex(DropboxError, "Reauthorize") as denied:
+            self.client.account()
+        self.assertNotIn("sensitive fixture", str(denied.exception))
+        self.assertEqual(denied.exception.kind, "action")
+        self.assertEqual(self.post.call_count, 1)
 
     def test_rate_limits_outages_quota_permission_and_missing_paths(self):
         for code, tags, kind in [

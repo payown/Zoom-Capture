@@ -8,7 +8,7 @@ Each row covers a Flask rule. Every GET also supports HEAD. Flask supplies OPTIO
 
 | Method | Route | Access | CSRF | Information returned | File access or administrative operation |
 |---|---|---|---|---|---|
-| GET | `/static/<path:filename>` | Public | No | Nine shipped CSS/JS assets only | Read approved asset |
+| GET | `/static/<path:filename>` | Public | No | Allowlisted shipped CSS/JS assets | Read approved asset |
 | GET | `/api/csrf` | Public | No | Current browser's CSRF token | None |
 | GET | `/login` | Public | No | Sign-in form or setup redirect | None |
 | POST | `/api/login` | Public | Required | Generic result | Start owner session with password |
@@ -47,6 +47,7 @@ Each row covers a Flask rule. Every GET also supports HEAD. Flask supplies OPTIO
 | GET | `/api/stats/participants` | Owner | No | Attendance summary | Read attendance |
 | GET | `/api/stats/export` | Owner | No | Generated CSV or JSON attachment | Export selected records |
 | GET | `/dropbox` | Owner | No | Destination settings, queue, receipts and reconciliation | Read Dropbox archive |
+| GET | `/oauth/dropbox/callback` | Public | No | Static return instructions at the exact loopback origin, without reading or setting a session | No exchange or state change |
 | GET | `/api/dropbox/status` | Owner | No | Paginated report, pending bytes and counts | Read queue and receipt metadata |
 | POST | `/api/dropbox/authorization` | Owner | Required | Dropbox authorization URL, public app key and PKCE challenge | Prepare OAuth flow |
 | POST | `/api/dropbox/connect` | Owner | Required | Revision and connection result | Exchange single-use code and store grant |

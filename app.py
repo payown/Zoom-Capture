@@ -59,7 +59,7 @@ scheduler_service = LocalProxy(lambda: current_app.extensions["scheduler_service
 LOG_PAGE_SIZE = 64 * 1024
 PUBLIC_ASSETS = frozenset({
     "css/style.css", "js/accounts.js", "js/app.js", "js/auth.js", "js/dropbox.js",
-    "js/jobs.js", "js/logs.js", "js/settings.js", "js/stats.js",
+    "js/dropbox-return.js", "js/jobs.js", "js/logs.js", "js/settings.js", "js/stats.js",
 })
 
 
@@ -189,6 +189,10 @@ def protect_request():
             check_log_entry(asset)
         except OSError:
             abort(404)
+        return
+    if request.endpoint == "dropbox.callback":
+        # Public landing page contains only static instructions. Authorization,
+        # denial and token exchange all use the owner-only, CSRF-protected POST.
         return
     auth = config_manager.get_auth()
     digest = auth.get("password_hash", "")
