@@ -677,10 +677,16 @@ def api_test_account(account_id):
         result = client.test_connection(
             host_mode=account.get("host_mode"), host_ids=account.get("host_ids", [])
         )
-        passed = result["discovery"] == "complete" and result["hosts_checked"] > 0
-        if result["discovery"] == "complete" and not passed:
+        checked = result.get("hosts_checked") if isinstance(result, dict) else None
+        if (type(checked) is not int or checked < 0 or type(result.get("authenticated")) is not bool
+                or result.get("discovery") not in ("complete", "incomplete", "unconfigured")
+                or not isinstance(result.get("errors"), list)):
+            result = {"authenticated": False, "discovery": "incomplete", "hosts_checked": 0,
+                      "errors": [], "error": "The connection test returned incomplete information. Check the account's recording hosts and test again."}
+        elif result["discovery"] == "complete" and checked == 0:
             result["discovery"] = "incomplete"
             result["errors"].append("No recording hosts were found. Check the active roster or choose a specific host.")
+        passed = result["authenticated"] and result["discovery"] == "complete" and not result["errors"]
     except (ZoomAuthError, ZoomAPIError) as error:
         category = (
             "Authentication failed"

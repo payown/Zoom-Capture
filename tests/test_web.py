@@ -132,6 +132,14 @@ class DashboardContract(unittest.TestCase):
                 self.assertFalse(empty.json["success"])
                 self.assertIn("No recording hosts", empty.json["errors"][0])
                 self.assertIn("0 of 1 enabled Zoom accounts passed", checklist())
+                for incomplete in ({"discovery": "complete"}, None):
+                    factory.return_value.test_connection.return_value = incomplete
+                    response = self.post(endpoint, csrf)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertFalse(response.json["success"])
+                    self.assertEqual(response.json["discovery"], "incomplete")
+                    self.assertIn("test again", response.json["error"])
+                    self.assertFalse(self.cfg.get_account(account["id"])["connection_test"]["passed"])
                 self.cfg.update_account(account["id"], {"client_id":"new-client"})
                 self.assertNotIn("connection_test", self.cfg.get_account(account["id"]))
                 self.assertFalse(self.cfg.record_zoom_test(account, True))
