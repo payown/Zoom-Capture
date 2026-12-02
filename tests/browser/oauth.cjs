@@ -81,6 +81,17 @@ module.exports = async function browserAuthorization(browser, backendOrigin, pas
       } finally { await debug.detach(); }
     }
     assert.deepEqual(callbackCookies, [false, false], "Unexpected session cookie on the cross-site return");
+    const exchanges = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/dropbox/connect") exchanges.push(request.method());
+    });
+    await page.goto(callback + "?code=synthetic-one&code=synthetic-two&state=synthetic-state");
+    await page.getByRole("alert").filter({hasText:/Incomplete Dropbox return/}).waitFor();
+    assert.equal(page.url(), callback);
+    await scan(page, "Malformed Dropbox browser return");
+    await page.getByRole("link", {name:"Return to Dropbox settings"}).press("Enter");
+    await page.waitForURL(origin + "/dropbox");
+    assert.deepEqual(exchanges, [], "A malformed return initiated an exchange");
     assert.deepEqual(unexpected, [], "Unexpected browser network destinations");
   } finally {
     if (context) await context.close();

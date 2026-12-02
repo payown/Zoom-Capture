@@ -44,6 +44,23 @@ def synthetic_token(transport, request, **unused):
     return response
 
 
+def serve(app, root, **metadata):
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        print(json.dumps({"origin":f"http://127.0.0.1:{server.server_port}",
+                          "setup_code":bootstrap_token(root), **metadata}), flush=True)
+        sys.stdin.buffer.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        app.extensions["scheduler_service"].shutdown()
+        app.extensions["stats_manager"].close()
+
+
 def main():
     # Child-owned keys ensure no secret or configuration is inherited from an installation.
     os.environ["ZOOM_CAPTURE_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
@@ -52,6 +69,12 @@ def main():
         "requests.sessions.Session.send", new=synthetic_token
     ):
         root = Path(folder).resolve()
+        if sys.argv[1:] == ["--fresh-offline"]:
+            app = create_app(root / "fixture.json", root / "state.db", testing=True, offline=True)
+            with patch("requests.sessions.Session.send", side_effect=AssertionError("Offline provider request")) as network:
+                serve(app, root)
+                network.assert_not_called()
+            return
         archive, logs = root / "archive", root / "logs"
         archive.mkdir()
         logs.mkdir()
@@ -88,20 +111,7 @@ def main():
         worker.discovery.roster(account,{"fixture-host"})
         worker.run_now = lambda **unused: "browser-fixture-job"
         worker.start = worker.stop = lambda: None
-        logging.getLogger("werkzeug").setLevel(logging.ERROR)
-        server = make_server("127.0.0.1", 0, app, threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            print(json.dumps({"origin":f"http://127.0.0.1:{server.server_port}",
-                              "setup_code":bootstrap_token(root),"first":accounts[0]["id"]}), flush=True)
-            sys.stdin.buffer.read()  # Closing the parent's pipe releases server, SQLite and temp files.
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-            worker.shutdown()
-            stats.close()
+        serve(app, root, first=accounts[0]["id"])
 
 
 if __name__ == "__main__":

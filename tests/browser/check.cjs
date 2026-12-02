@@ -14,13 +14,13 @@ const pagesScanned = [];
 const externalRequests = [];
 const pageErrors = [];
 
-function startFixture() {
+function startFixture(...options) {
   const image = process.env.BROWSER_TEST_IMAGE;
   const command = image ? "docker" : process.env.BROWSER_TEST_PYTHON || process.env.PYTHON || "python";
   const args = image ? ["run", "--rm", "-i", "--network", "host", "--entrypoint", "python",
     "--mount", `type=bind,src=${__dirname},dst=/app/tests/browser,readonly`, image,
     "-I", "-B", "-u", "/app/tests/browser/fixture.py"] : ["-I", "-B", "-u", path.join(__dirname, "fixture.py")];
-  const backend = spawn(command, args,
+  const backend = spawn(command, [...args, ...options],
     { cwd: root, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   const stopped = new Promise(resolve => backend.once("close", resolve));
   const ready = new Promise((resolve, reject) => {
@@ -33,7 +33,10 @@ function startFixture() {
       try { resolve(JSON.parse(line)); } catch (err) { reject(err); }
     });
   });
-  return { ready, async stop() { backend.stdin.end(); await stopped; } };
+  return { ready, async stop() {
+    backend.stdin.end();
+    assert.equal(await stopped, 0, "Fixture exited with errors");
+  } };
 }
 
 async function hasText(page, selector, pattern) {
@@ -295,6 +298,10 @@ async function main() {
     await scan(page,"Manual Run / terminal partial result");
     await require("./round2.cjs")(page,context,origin,password,first,scan);
     await require("./oauth.cjs")(browser, origin, password, scan);
+    const offline = startFixture("--fresh-offline");
+    try {
+      await require("./offline.cjs")(browser, await offline.ready, password, scan);
+    } finally { await offline.stop(); }
     assert.deepEqual(externalRequests, [], "Unexpected external browser requests");
     assert.deepEqual(pageErrors, [], "Application JavaScript errors");
     assert.deepEqual(findings, [], "WCAG rule or narrow viewport regressions");
