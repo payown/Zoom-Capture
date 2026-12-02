@@ -10,7 +10,11 @@ Review outstanding security findings and the qualified image with the operator. 
 <p>Pause scheduling, wait for current jobs to finish, then stop the service. On the host, create a stopped snapshot of state, archive and logs on encrypted storage.
 Include private keys, configuration, SQLite, receipts and recordings. Store the image identity, deployment environment, independent verification digest and recovery keys securely.</p>
 <p>Keep an independent encrypted copy off the server. Restore it to empty directories and run the service in offline inspection.
-Confirm administrator access, account settings, verified file counts and sample hashes. Keep SQLite on local storage while the service runs.</p></details>
+Confirm administrator access, account settings, verified file counts and sample hashes. Keep SQLite on local storage while the service runs.</p>
+<p>On the RackNerd VPS, you can create an encrypted backup file even without a separate backup mount.
+Read the installed step-by-step commands in your SSH terminal with
+<code>cat /opt/zoom-capture/docs/docker/RACKNERD-RECOVERY.md</code>.
+Keep the recovery passphrase and verification digests accessible separately from the VPS and Dropbox.</p></details>
 <form id="settingsForm" data-revision="{{ settings.revision|tojson|forceescape }}">
 <fieldset id="storageSettings"><legend>Service directories</legend>
 <p>Enter absolute directory paths on the service computer. Use directories writable by the service user.</p>

@@ -2,6 +2,8 @@
 
 **December 2 decision: update in offline inspection mode. Hold live Zoom and Dropbox credentials, including narrowly scoped test grants.** PyCA 51.0.0 carries the December OpenSSL fixes. CPython's outbound HTTPS still uses Debian trixie OpenSSL 3.5.9. A supported 3.5.10 package or equivalent documented trixie backport remains outstanding. Both providers depend on that same transport. [TLS evidence and criteria to reopen](RUNTIME-QUALIFICATION.md#tls-qualification-on-december-2-2026) · [In-place update commands](UPDATES-AND-ROLLBACK.md#racknerd-offline-update-from-0491d0c)
 
+The [independent AES-SIV assessment](OPENSSL-REACHABILITY.md) documents exposure, the other fixes in 3.5.10 and conditions for an operator-reviewed exception limited to CVE-2026-120666. Live credentials and provider operations remain on hold.
+
 The administrator reports that revision `0491d0c2770f05a634f7cd118529e982c0d6b520` runs on a dedicated RackNerd Ubuntu 26.04.1 LTS VPS with six cores, 6 GB RAM and 100 GB storage. Docker startup, runtime verification, SSH key authentication, the private tunnel, enrollment, public access restrictions, unauthorized-access checks and initial screen-reader navigation passed there. No live grants have been entered. Target-host evidence for the updated image, an encrypted backup/restore drill, storage and reboot recovery, and broader accessibility acceptance remains outstanding. [VPS checklist](VPS-DEPLOYMENT.md)
 
 Production remains on hold. The original nine external findings still need at least one of the following pieces of evidence. Tests use synthetic local providers and isolated storage. Each release decision must reference the actual [image qualification results](CONTAINER-TEST-RESULTS.md).
