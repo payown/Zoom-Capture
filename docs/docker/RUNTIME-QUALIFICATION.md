@@ -77,6 +77,8 @@ Debian slim retains the ABI used by the locked manylinux wheels on AMD64 and ARM
 
 ## TLS qualification on December 2, 2026
 
+The [independent OpenSSL reachability assessment](OPENSSL-REACHABILITY.md) maps the affected API to the two qualified libraries, reviews the full 3.5.10 release and records a time-limited exception proposal for operator decision.
+
 | Loaded library | Maintained package evidence | Decision |
 |---|---|---|
 | CPython `_ssl`, used for all provider HTTPS | Debian trixie lists `libssl3t64 3.5.9-1~deb13u1`. Its changelog imports upstream 3.5.9. The older security-pocket build, `3.5.7-1~deb13u3`, backports September fixes. The tracker still marks November issues and CVE-2026-120666 open on trixie. The snapshot source index had no 3.5.10 trixie build at review. | Keep the signed Debian snapshot. Preserve the upstream review flag for `python_tls` and restrict its offline exception to the measured 3.5.9 runtime and exact reviewed Debian package. |

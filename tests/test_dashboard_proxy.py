@@ -101,10 +101,12 @@ def https_proxy(app, root):
 class DashboardProxyTests(unittest.TestCase):
     def test_provider_clients_reject_untrusted_tls_before_sending_a_grant(self):
         received = []
+        negotiated = []
 
         class TokenEndpoint(BaseHTTPRequestHandler):
             def do_POST(self):
                 received.append(self.path)
+                negotiated.append((self.connection.version(), self.connection.cipher()[0]))
                 self.send_response(403)
                 self.send_header("Set-Cookie", "fixture=synthetic; Secure; Path=/")
                 self.end_headers()
@@ -135,6 +137,7 @@ class DashboardProxyTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 received.clear()
+                negotiated.clear()
                 with self.assertRaises(error):
                     invoke()
                 self.assertEqual(received, [])
@@ -144,6 +147,11 @@ class DashboardProxyTests(unittest.TestCase):
                     invoke()
                 self.assertEqual(received, [path])
                 self.assertFalse(list(session.cookies))
+                protocol, suite = negotiated[0]
+                self.assertIn(protocol, ("TLSv1.2", "TLSv1.3"))
+                self.assertNotIn("SIV", suite)
+                # Retain only the protocol and cipher in native qualification logs.
+                print(f"Synthetic {path[1:]} token request negotiated {protocol} {suite}")
 
     def test_remote_https_owner_and_download(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
