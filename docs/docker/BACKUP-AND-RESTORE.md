@@ -2,13 +2,15 @@
 
 A complete snapshot covers state, archive and logs together, including hidden keys, the owner password verifier, encrypted provider grants, the SQLite ledger and upload queue, private staging files, local recordings and receipts. It reads every recording. Plan downtime, free space and an encrypted backup filesystem that preserves regular files, directories and hard links. Budget for a second full copy during the restore drill. Protect the digest separately. A software copy cannot recover a Dropbox-only recording from a provider that has lost it. Maintain an independent media backup before selecting automatic local cleanup.
 
+On the existing RackNerd VPS, start with the [encrypted file backup, off-server transfer and restore drill](RACKNERD-RECOVERY.md). It works without a pre-existing backup mount. The commands below apply to an installation that already has an independently mounted encrypted filesystem.
+
 ## Create and verify a stopped backup
 
 1. On Dashboard pause scheduling, inspect active manual jobs and wait for them to finish. Stop all writers, including command-line recovery and external processes writing recordings. Run the following on the Docker host. Replace `/mnt/private-backup` with an **already mounted**, independent encrypted filesystem. Verify its encryption and mount identity before writing. The service user must own the backup directory.
 
    ```sh
    cd /opt/zoom-capture
-   zc() { docker compose --env-file deployment.env "$@"; }
+   zc() { sudo docker compose --env-file deployment.env "$@"; }
    zc stop
    mountpoint -q /mnt/private-backup || exit 1
    sudo install -d -m 0700 -o 10001 -g 10001 /mnt/private-backup/zoom-capture
@@ -30,7 +32,8 @@ A complete snapshot covers state, archive and logs together, including hidden ke
 
    ```sh
    cd /opt/zoom-capture
-   zc() { docker compose --env-file deployment.env "$@"; }
+   # Pass overrides after sudo so they reach Compose.
+   zc() { sudo env ZOOM_CAPTURE_DATA_ROOT="$ZOOM_CAPTURE_DATA_ROOT" ZOOM_CAPTURE_COMMAND=serve-paused docker compose --env-file deployment.env "$@"; }
    export ZOOM_CAPTURE_DATA_ROOT=/srv/zoom-capture-restored
    export ZOOM_CAPTURE_COMMAND=serve-paused
    sudo sh docker/prepare-storage.sh "$ZOOM_CAPTURE_DATA_ROOT"

@@ -214,7 +214,7 @@ def qualify(*, inspect_installation=True):
         result["staging_tls_disposition"].append("python_tls")
     dependencies = {}
     targets = [sys.executable, shutil.which("ffmpeg"), shutil.which("ffprobe")]
-    for module in ("_ssl", "_sqlite3", "cryptography.hazmat.bindings._rust"):
+    for module in ("_ssl", "_hashlib", "_sqlite3", "cryptography.hazmat.bindings._rust"):
         targets.append(importlib.util.find_spec(module).origin)
     for target in targets:
         if target is None:

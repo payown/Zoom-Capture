@@ -14,13 +14,13 @@ const pagesScanned = [];
 const externalRequests = [];
 const pageErrors = [];
 
-function startFixture() {
+function startFixture(...options) {
   const image = process.env.BROWSER_TEST_IMAGE;
   const command = image ? "docker" : process.env.BROWSER_TEST_PYTHON || process.env.PYTHON || "python";
   const args = image ? ["run", "--rm", "-i", "--network", "host", "--entrypoint", "python",
     "--mount", `type=bind,src=${__dirname},dst=/app/tests/browser,readonly`, image,
     "-I", "-B", "-u", "/app/tests/browser/fixture.py"] : ["-I", "-B", "-u", path.join(__dirname, "fixture.py")];
-  const backend = spawn(command, args,
+  const backend = spawn(command, [...args, ...options],
     { cwd: root, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   const stopped = new Promise(resolve => backend.once("close", resolve));
   const ready = new Promise((resolve, reject) => {
@@ -33,7 +33,10 @@ function startFixture() {
       try { resolve(JSON.parse(line)); } catch (err) { reject(err); }
     });
   });
-  return { ready, async stop() { backend.stdin.end(); await stopped; } };
+  return { ready, async stop() {
+    backend.stdin.end();
+    assert.equal(await stopped, 0, "Fixture exited with errors");
+  } };
 }
 
 async function hasText(page, selector, pattern) {
@@ -119,7 +122,7 @@ async function main() {
     await page.locator("#password").press("Enter");
     await page.waitForURL(origin + "/");
 
-    for (const [url,name] of [["/","Dashboard"],["/accounts","Accounts"],["/settings","Settings"],
+    for (const [url,name] of [["/","Dashboard"],["/getting-started","Getting Started"],["/accounts","Accounts"],["/settings","Settings"],
       ["/manual-run","Manual Run"],["/logs","Logs"],["/stats","Statistics"],["/archive","Archive"],
       ["/dropbox","Dropbox archive"]]) {
       await go(url);
@@ -130,8 +133,21 @@ async function main() {
         await hasText(page,"#appliedScope","UTC");
       }
       await scan(page,name);
+      if (url === "/getting-started") {
+        const steps = page.getByRole("main").getByRole("listitem");
+        assert.equal(await steps.count(),12);
+        await steps.filter({has:page.getByRole("heading",{name:"Zoom accounts and recording hosts"})})
+          .getByRole("link").press("Enter");
+        const guide = page.locator("#zoomGuide");
+        await guide.locator("summary").press("Enter");
+        assert.ok(await guide.getByRole("heading",{name:"Scopes used by Zoom Capture"}).isVisible());
+        await scan(page,"Zoom setup guide expanded");
+        await page.getByRole("navigation").getByRole("link",{name:"Getting Started"}).press("Enter");
+        await hasText(page,"main","2 of 2 enabled accounts have recording hosts selected");
+      }
       if (url === "/dropbox") {
         await page.getByLabel("Dropbox app key").fill("fixtureappkey");
+        await keyboardActivate(page.getByText("Use a one-time code instead", {exact:true}));
         await page.getByRole("button",{name:"Prepare authorization"}).press("Enter");
         await page.getByLabel("One-time Dropbox authorization code").waitFor();
         const link = new URL(await page.locator("#authorizeDropbox").getAttribute("href"));
@@ -165,8 +181,8 @@ async function main() {
           await dialog.waitFor();
           await page.waitForFunction(() => document.activeElement.closest("dialog[open]"));
           await scan(page,"Accounts / " + label.split(" ")[0] + " dialog");
-          const selectors = label.startsWith("Edit") ? ["#secretHint", "#hostIds"] :
-            label.startsWith("Delete") ? ["#deleteName"] : [];
+          const selectors = label.startsWith("Edit") ? ["#credentialHelp", "#secretHint", "#hostIds"] :
+            label.startsWith("Delete") ? ["#deleteName"] : ["#credentialHelp"];
           for (const selector of selectors) {
             const contrast = await dialog.locator(selector).evaluate(node => {
               const rgb = css => css.match(/[\d.]+/g).slice(0,3).map(Number).map(c => {
@@ -196,6 +212,13 @@ async function main() {
       if (url === "/settings") {
         await keyboardActivate(page.getByRole("button",{name:"Test Paths"}));
         await hasText(page,'#pathTestResult[role="status"]',".+");
+        const zone = page.getByLabel("Time zone",{exact:true});
+        await zone.fill("Not-A-Zone");
+        await page.getByRole("button",{name:"Save Settings"}).press("Enter");
+        await hasText(page,"#timezoneError","Enter a time zone");
+        assert.ok(await zone.evaluate(el => el === document.activeElement && el.getAttribute("aria-invalid") === "true"));
+        await zone.fill("UTC");
+        assert.equal(await zone.getAttribute("aria-invalid"),null);
       }
       if (url === "/logs") {
         await hasText(page,"#logContent","INFO fixture started");
@@ -274,6 +297,11 @@ async function main() {
     await hasText(page,"#jobSummary","partially successful");
     await scan(page,"Manual Run / terminal partial result");
     await require("./round2.cjs")(page,context,origin,password,first,scan);
+    await require("./oauth.cjs")(browser, origin, password, scan);
+    const offline = startFixture("--fresh-offline");
+    try {
+      await require("./offline.cjs")(browser, await offline.ready, password, scan);
+    } finally { await offline.stop(); }
     assert.deepEqual(externalRequests, [], "Unexpected external browser requests");
     assert.deepEqual(pageErrors, [], "Application JavaScript errors");
     assert.deepEqual(findings, [], "WCAG rule or narrow viewport regressions");

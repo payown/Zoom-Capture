@@ -26,6 +26,7 @@ async function apiFetch(url, options = {}) {
         }
         const error = new Error(body?.error || ("Request failed (HTTP " + response.status + ")."));
         error.status = response.status;
+        error.field = body?.field;
         if (response.status === 401 && !["/login","/setup"].includes(location.pathname)) {
             const link = document.getElementById("sessionLogin");
             if (link) link.hidden = false;

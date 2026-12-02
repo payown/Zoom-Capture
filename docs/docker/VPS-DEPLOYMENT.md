@@ -26,21 +26,21 @@ sudo docker compose version
 
 - Verify the host key out of band. Test an SSH key in a second session, keep rescue access, then disable password authentication, keyboard-interactive password fallback and direct root login. Validate with `sudo sshd -t` and check the effective configuration with `sudo sshd -T`. Permit local forwarding for the administrator. Treat sudo and Docker daemon access as root-equivalent. Use sudo for each Docker command or designate a trusted Docker administrator. The application itself always uses UID/GID 10001.
 - Restrict incoming SSH to the authorized management networks where practical. Deny other unsolicited inbound TCP traffic over both IPv4 and IPv6 at provider and host firewalls. Permit necessary ICMPv6 and return traffic. Keep Docker's firewall integration active. Docker port publishing uses forwarding/NAT that can precede UFW input filtering. Inspect the active iptables or nftables backend, including Docker forwarding rules. Keep direct routing to the container subnet disabled and disallow public forwarding to it. Record effective rules with `sudo nft list ruleset` or `sudo iptables-save` and `sudo ip6tables-save`. [Docker firewall behavior](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
-- Allocate private storage at `/srv/zoom-capture`. Verify local filesystem, mount identity and available bytes/inodes. Arrange boot ordering for separately mounted disks. Provision an independent encrypted backup destination accessible only to its custodian and the backup process. Host snapshots and full backups contain both ciphertext and decryption keys. Treat access to any complete snapshot as access to the grants. [Storage](STORAGE-REQUIREMENTS.md) · [Backup permissions and restore drill](BACKUP-AND-RESTORE.md)
+- Allocate private storage at `/srv/zoom-capture`. Verify local filesystem, mount identity and available bytes/inodes. Arrange boot ordering for separately mounted disks. For this RackNerd host, prepare a [file-backed encrypted snapshot and an independently held off-server copy](RACKNERD-RECOVERY.md). Host snapshots and full backups contain both ciphertext and decryption keys. Treat access to any complete snapshot as access to the grants. [Storage](STORAGE-REQUIREMENTS.md) · [Backup permissions and restore drill](BACKUP-AND-RESTORE.md)
 - Install the reviewed SHA with the [exact paused installation and local SSH forwarding commands](QUICK-START.md). Leave trusted proxy and trusted hosts unset for tunnel operation. Keep the service on its own bridge with outbound DNS and HTTPS for the providers when authorized. Do not attach unrelated containers.
 
 ## Verify the real host
 
 ```sh
 cd /opt/zoom-capture
-zc() { docker compose --env-file deployment.env "$@"; }
+zc() { sudo docker compose --env-file deployment.env "$@"; }
 zc ps
 zc port zoom-capture 5000
 zc exec -T zoom-capture python container_runtime.py health
 zc exec -T zoom-capture python service.py check-runtime
 sudo ss -ltn
-docker info --format '{{json .SecurityOptions}}'
-docker inspect --format '{{.AppArmorProfile}} {{json .HostConfig.SecurityOpt}}' "$(zc ps -q zoom-capture)"
+sudo docker info --format '{{json .SecurityOptions}}'
+sudo docker inspect --format '{{.AppArmorProfile}} {{json .HostConfig.SecurityOpt}}' "$(zc ps -q zoom-capture)"
 df -h /srv/zoom-capture
 df -i /srv/zoom-capture
 ```
@@ -62,4 +62,4 @@ curl --noproxy '*' -sSI "$BASE/archive"
 curl --noproxy '*' -sSI "$BASE/data/archive/private-recording.m4a"
 ```
 
-In the owner browser, open Archive and Statistics, export a synthetic report, then log out. Open the saved export URL again and verify access is denied. If installing a public HTTPS proxy, repeat these same cookie-free checks from a separate network against the real HTTPS origin and verify its certificate, security headers and cache behavior. Repeat the public TCP checks above even with a proxy. Keep file-serving aliases, directory indexes and access to data or backup mounts out of the proxy configuration. [All 48 routes and Dropbox privacy checks](RECORDING-CONFIDENTIALITY.md)
+In the owner browser, open Archive and Statistics, export a synthetic report, then log out. Open the saved export URL again and verify access is denied. If installing a public HTTPS proxy, repeat these same cookie-free checks from a separate network against the real HTTPS origin and verify its certificate, security headers and cache behavior. Repeat the public TCP checks above even with a proxy. Keep file-serving aliases, directory indexes and access to data or backup mounts out of the proxy configuration. [Dashboard route inventory and Dropbox privacy checks](RECORDING-CONFIDENTIALITY.md)

@@ -17,6 +17,7 @@ MAX_SESSION = 2**41 - BLOCK
 API = "https://api.dropboxapi.com/2/"
 CONTENT = "https://content.dropboxapi.com/2/"
 TOKEN = "https://api.dropboxapi.com/oauth2/token"
+SCOPES = "account_info.read files.metadata.read files.content.write"
 
 
 class DropboxError(ValueError):
@@ -72,6 +73,8 @@ def _token(session, fields):
         raise DropboxError("Dropbox authorization service is unavailable. Retry later.") from None
     with response:
         if response.status_code in (400, 401, 403):
+            if fields["grant_type"] == "refresh_token":
+                raise DropboxError("Dropbox rejected the saved grant. Reauthorize the original app and account.", "action")
             raise DropboxError("Dropbox authorization was rejected. Reconnect the intended account.", "action")
         if response.status_code != 200:
             raise DropboxError("Dropbox authorization service is unavailable. Retry later.")
@@ -129,12 +132,18 @@ class DropboxClient:
         self.session.close()
 
     @staticmethod
-    def exchange_code(app_key, code, verifier):
+    def exchange_code(app_key, code, verifier, *, redirect_uri=None):
+        fields = {"grant_type": "authorization_code", "client_id": app_key,
+                  "code": code, "code_verifier": verifier}
+        if redirect_uri is not None:
+            fields["redirect_uri"] = redirect_uri
         with ProviderSession() as session:
-            data = _token(session, {"grant_type": "authorization_code", "client_id": app_key,
-                                    "code": code, "code_verifier": verifier})
+            data = _token(session, fields)
         if not all(isinstance(data.get(k), str) and data[k] for k in ("account_id", "refresh_token")):
             raise DropboxError("Offline authorization is incomplete. Repeat Dropbox connection.", "action")
+        granted = data.get("scope", SCOPES)
+        if not isinstance(granted, str) or set(granted.split()) != set(SCOPES.split()):
+            raise DropboxError("Dropbox returned different permissions. Review the app permissions and reauthorize.", "action")
         return {k: data[k] for k in ("account_id", "refresh_token")}
 
     def call(self, route, arg=None, *, content=None):
@@ -189,15 +198,18 @@ class DropboxClient:
             raise DropboxError("The selected Dropbox folder is missing. Select an existing folder.", "action")
         return meta["id"]
 
-    def account(self):
-        account = self.call("users/get_current_account").get("account_id")
-        if not account:
+    def _account_profile(self):
+        profile = self.call("users/get_current_account")
+        if not isinstance(profile.get("account_id"), str) or not profile["account_id"]:
             raise DropboxError("Dropbox account identity could not be confirmed.", "action")
-        return account
+        return profile
+
+    def account(self):
+        return self._account_profile()["account_id"]
 
     def check(self, root, write=False):
         root = validate_root(root)
-        account = self.account()
+        profile = self._account_profile()
         folder = self.folder_id(root)
         usage = self.call("users/get_space_usage")
         if write:
@@ -209,7 +221,9 @@ class DropboxClient:
             digest = hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()
             if not returned or returned.get("content_hash") != digest or returned.get("size") != len(data):
                 raise DropboxError("Dropbox write check could not verify the disposable file.", "verification")
-        return {"account_id": account, "used": usage.get("used"), "allocated": usage.get("allocation", {}).get("allocated")}
+        email = profile.get("email") if profile.get("email_verified") is True else None
+        return {"account_id": profile["account_id"], "verified_email": email if isinstance(email, str) else None,
+                "used": usage.get("used"), "allocated": usage.get("allocation", {}).get("allocated")}
 
     @staticmethod
     def commit(path):

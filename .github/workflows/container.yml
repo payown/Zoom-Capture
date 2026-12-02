@@ -122,7 +122,12 @@ jobs:
           cat evidence/storage-pressure.json
       - name: Rehearse a two-image application upgrade and rollback
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: python3 tests/container/upgrade.py
+        run: |
+          if ! command -v cryptsetup >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get install --no-install-recommends -y cryptsetup
+          fi
+          python3 tests/container/upgrade.py
       - name: Run regressions with installed production modules and native executables
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

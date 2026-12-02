@@ -109,6 +109,8 @@ def image_probe(mode, state=Path("/data/state"), root=Path("/data/archive"), exp
 
 
 def run_rehearsal(previous, deployed_tag, candidate_tag):
+    from contextlib import ExitStack
+    from encrypted_backup import recovered_backup
     from http.cookiejar import CookieJar
     from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
@@ -150,8 +152,8 @@ def run_rehearsal(previous, deployed_tag, candidate_tag):
                                 input=script, stdout=subprocess.PIPE, check=True, timeout=60)
         return json.loads(result.stdout) if mode != "post-upgrade" else None
 
-    def snapshot(mode, digest=None):
-        mount = str(backups) + ":/backup" + ("" if mode == "create" else ":ro")
+    def snapshot(mode, digest=None, *, volume=None):
+        mount = str(volume or backups) + ":/backup" + ("" if mode == "create" else ":ro")
         args = ["run", "--rm", "--no-deps", "-T", "-v", mount, "--entrypoint", "python",
                 SERVICE, "docker_snapshot.py", mode, "/backup/before-upgrade"]
         if digest:
@@ -161,6 +163,7 @@ def run_rehearsal(previous, deployed_tag, candidate_tag):
     def new_browser():
         return build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
 
+    media = ExitStack()
     try:
         if previous == DEPLOYED:
             command("docker", "tag", deployed_tag, previous_tag)
@@ -194,7 +197,10 @@ def run_rehearsal(previous, deployed_tag, candidate_tag):
                 "from contextlib import closing\nimport sqlite3\n"
                 "with own_storage(STATE), closing(sqlite3.connect(STATE/'zoom_capture.db')) as db:\n"
                 " assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0")
-        digest = snapshot("create")
+        if previous == DEPLOYED:
+            backups, digest = media.enter_context(recovered_backup(work, snapshot))
+        else:
+            digest = snapshot("create")
         assert re.fullmatch("[a-f0-9]{64}", digest)
         snapshot("verify", digest)
 
@@ -204,6 +210,12 @@ def run_rehearsal(previous, deployed_tag, candidate_tag):
             status = http(fresh, "/api/status?job_id=" + job)
             assert not status["scheduler_active"] and status["selected_run"]["job_id"] == job
             assert http(fresh, "/api/accounts")[0]["id"] == account
+            if candidate == revision:
+                setup = http(fresh, "/getting-started")
+                for evidence in (b"1 of 1 enabled accounts have recording hosts selected",
+                                 b"A manual single-date download is recorded", b"1 verified local recording",
+                                 b"Grant saved", b"Operator review required", b"Offline inspection"):
+                    assert evidence in setup, "Upgraded setup checklist missed existing local evidence"
             assert probe("inspect") == {"witness": before["witness"], "upgraded_schema": schema, "revision": candidate}
             compose("exec", "-T", SERVICE, "python", "service.py", "check-config")
 
@@ -223,6 +235,7 @@ def run_rehearsal(previous, deployed_tag, candidate_tag):
               "on fresh storage. History, credentials, verified media, queue, and post-upgrade bytes matched.")
     finally:
         # These paths and unique tags were generated solely for this runner's disposable fixture.
+        media.close()
         if os.environ.get("ZOOM_CAPTURE_DATA_ROOT") in {str(live), str(restored)}:
             compose("down", "--timeout", "3")
         command("docker", "image", "rm", previous_tag, current_tag, check=False)

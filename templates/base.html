@@ -16,11 +16,11 @@
 {% endif %}</div>
 {% if request.path not in ['/setup','/login'] %}
 <nav aria-label="Main navigation">
-{% for path,name in [('/','Dashboard'),('/accounts','Accounts'),('/manual-run','Manual Run'),('/archive','Archive'),('/dropbox','Dropbox'),('/logs','Logs'),('/stats','Statistics'),('/settings','Settings')] %}
+{% for path,name in [('/','Dashboard'),('/getting-started','Getting Started'),('/accounts','Accounts'),('/manual-run','Manual Run'),('/archive','Archive'),('/dropbox','Dropbox'),('/logs','Logs'),('/stats','Statistics'),('/settings','Settings')] %}
 <a href="{{ path }}"{% if request.path==path %} aria-current="page"{% endif %}>{{ name }}</a>{% endfor %}
 </nav>{% endif %}</header>
 <main id="main" tabindex="-1">
-{% if config.OFFLINE_INSPECTION %}<p id="offlineInspection"><strong>Offline inspection.</strong> Scheduled jobs, manual jobs and Zoom connection tests are disabled. Dropbox connections, uploads and remote checks are paused. Restart with <code>serve</code> to enable provider operations.</p>{% endif %}
+{% if config.OFFLINE_INSPECTION %}<p id="offlineInspection"><strong>Offline inspection.</strong> You can review local settings and records. Downloading, scheduling, provider sign-in, uploads and connection tests are paused. Wait for runtime qualification and operator approval before entering live credentials.</p>{% endif %}
 <div id="formError" role="alert" aria-atomic="true"></div><div id="formStatus" role="status" aria-atomic="true"></div>
 <p id="sessionLogin" hidden><a href="/login" target="_blank" rel="noopener">Sign in in another tab</a>, then retry here.</p>
 {% block content %}{% endblock %}

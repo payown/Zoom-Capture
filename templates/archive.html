@@ -1,8 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Archive · Zoom Capture{% endblock %}
 {% block content %}<h1>Archive</h1>
+<p>This inventory describes recordings on the service computer. To check the second copy, open <a href="/dropbox#queueHeading">Dropbox upload receipts</a>.</p>
 {% if configured %}
 <section class="panel"><h2>Tracked recordings</h2><p>Verification reflects the most recent filesystem check. Paths are relative to the configured archive directory.</p>
+<details><summary>Understand a recording’s status</summary><p>Verified means the service checked the audio, its size and its content before counting the local file.
+An unverified file or recovery candidate needs another check. Keep the file and its database record together.
+If you see missing or incomplete work, review the job result and use reconciliation to retry.</p></details>
 <form method="get"><label for="segmentDay">Recording segment date (UTC)</label>
 <input type="date" id="segmentDay" name="segment_day" value="{{ segment_day }}"
        aria-describedby="segmentHelp{% if filter_error %} segmentError{% endif %}">

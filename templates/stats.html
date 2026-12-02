@@ -4,6 +4,8 @@
 {% macro table(id,caption,headings) %}<div class="table-wrap" tabindex="0" role="region" aria-label="{{caption}}"><table id="{{ id }}"><caption>{{ caption }}</caption>
 <thead><tr>{% for label in headings %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead><tbody></tbody></table></div>{% endmacro %}
 {% block content %}<h1>Statistics</h1>
+<p>These totals describe meetings Zoom has reported. Use the date and account filters for a smaller report.
+For file integrity or missing recordings, review the <a href="/archive">local archive inventory</a> and <a href="/#coverage">coverage gaps</a>.</p>
 <section class="panel"><h2>All accounts · all time</h2>
 <dl class="metrics"><div><dt>Meetings</dt><dd id="totalMeetings">—</dd></div><div><dt>Meeting hours</dt><dd id="totalHours">—</dd></div><div><dt>Listed recording size</dt><dd id="totalStorage">—</dd></div><div><dt>Enabled accounts</dt><dd id="activeAccounts">—</dd></div></dl>
 {{ table('accountTable','Totals by account',['Account','Meetings','Hours','Size']) }}

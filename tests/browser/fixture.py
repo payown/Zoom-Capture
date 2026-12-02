@@ -1,4 +1,6 @@
 """Run the real Flask routes against disposable state for the Chromium regression suite."""
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -9,6 +11,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from cryptography.fernet import Fernet
 from werkzeug.serving import make_server
@@ -19,14 +22,59 @@ from archive_store import ArchiveStore
 from runtime_secrets import bootstrap_token
 
 
+def synthetic_token(transport, request, **unused):
+    """The browser's synthetic issuer has one token endpoint. Deny all other traffic."""
+    from requests import Response
+    if request.method != "POST" or request.url != "https://api.dropboxapi.com/oauth2/token":
+        raise AssertionError("Unexpected provider request in browser fixture")
+    fields = parse_qs(request.body)
+    verifier = fields.get("code_verifier", [""])[0]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    if (fields.get("grant_type") != ["authorization_code"] or
+            fields.get("redirect_uri") != ["http://localhost:5500/oauth/dropbox/callback"] or
+            fields.get("client_id") != ["browserFixture"] or fields.get("code") != ["fixture-" + challenge] or
+            not 43 <= len(verifier) <= 128):
+        raise AssertionError("Unexpected authorization-code exchange in browser fixture")
+    response = Response()
+    response.status_code = 200
+    response._content = json.dumps({"account_id": "synthetic-browser-account",
+                                    "scope": "account_info.read files.metadata.read files.content.write",
+                                    "refresh_token": secrets.token_urlsafe(48)}).encode()
+    response._content_consumed = True
+    return response
+
+
+def serve(app, root, **metadata):
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        print(json.dumps({"origin":f"http://127.0.0.1:{server.server_port}",
+                          "setup_code":bootstrap_token(root), **metadata}), flush=True)
+        sys.stdin.buffer.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        app.extensions["scheduler_service"].shutdown()
+        app.extensions["stats_manager"].close()
+
+
 def main():
     # Child-owned keys ensure no secret or configuration is inherited from an installation.
     os.environ["ZOOM_CAPTURE_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="zoom-browser-") as folder, patch(
-        "requests.sessions.Session.send", side_effect=AssertionError("Zoom HTTP is disabled in browser fixtures")
+        "requests.sessions.Session.send", new=synthetic_token
     ):
         root = Path(folder).resolve()
+        if sys.argv[1:] == ["--fresh-offline"]:
+            app = create_app(root / "fixture.json", root / "state.db", testing=True, offline=True)
+            with patch("requests.sessions.Session.send", side_effect=AssertionError("Offline provider request")) as network:
+                serve(app, root)
+                network.assert_not_called()
+            return
         archive, logs = root / "archive", root / "logs"
         archive.mkdir()
         logs.mkdir()
@@ -63,20 +111,7 @@ def main():
         worker.discovery.roster(account,{"fixture-host"})
         worker.run_now = lambda **unused: "browser-fixture-job"
         worker.start = worker.stop = lambda: None
-        logging.getLogger("werkzeug").setLevel(logging.ERROR)
-        server = make_server("127.0.0.1", 0, app, threaded=True)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            print(json.dumps({"origin":f"http://127.0.0.1:{server.server_port}",
-                              "setup_code":bootstrap_token(root),"first":accounts[0]["id"]}), flush=True)
-            sys.stdin.buffer.read()  # Closing the parent's pipe releases server, SQLite and temp files.
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
-            worker.shutdown()
-            stats.close()
+        serve(app, root, first=accounts[0]["id"])
 
 
 if __name__ == "__main__":

@@ -121,7 +121,9 @@ class ConfidentialityTests(unittest.TestCase):
             for method in ("start", "stop", "run_now"):
                 mocks.enter_context(patch.object(self.worker, method, return_value="fixture-job"))
             zoom = mocks.enter_context(patch("app.ZoomClient"))
-            zoom.return_value.test_connection.return_value = {"discovery": "complete"}
+            zoom.return_value.test_connection.return_value = {
+                "authenticated": True, "discovery": "complete", "hosts_checked": 1, "errors": [],
+            }
             for verb, path, data, status in (
                 ("POST", "/api/accounts", {"custom_name":"Second","account_id":"2","client_id":"2",
                     "client_secret":self.zoom,"host_mode":"selected","host_ids":["example"]}, 201),

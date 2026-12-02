@@ -2,6 +2,38 @@
 {% block title %}Accounts - Zoom Capture{% endblock %}
 {% block content %}
 <h1>Zoom Accounts</h1>
+<p>Each entry connects one Zoom account and selects the hosts whose cloud recordings you want to archive.
+Zoom Capture uses an internal Zoom app so scheduled jobs can read recordings while you are signed out.</p>
+<details id="zoomGuide" class="panel"><summary>Set up a Zoom app and choose recording permissions</summary>
+<ol>
+<li>Sign in as the Zoom account owner or a member whose role allows viewing and editing Server-to-Server OAuth apps and granting the scopes below.
+Open the <a href="https://marketplace.zoom.us/">Zoom App Marketplace</a>. Under Developers, open Created Apps.
+Use the plus control beside Developer, then choose Build an app, Server-to-Server OAuth and Create.</li>
+<li>Give the app a recognizable name. Open App Credentials to find the Account ID, Client ID and Client Secret.
+Complete the required contact information under Information. Leave event subscriptions off.</li>
+<li>Under Scopes, choose Add Scopes and select the permissions below. Open Activation and activate the app.
+If a scope is missing from the picker, ask the account owner to check your role. <a href="https://developers.zoom.us/docs/internal-apps/create/">Zoom’s app creation and activation instructions</a>.</li>
+<li>When live credential configuration is approved, choose Add Account below. Enter a local name and copy the three values from App Credentials.
+Select hosts by Zoom user ID or email, or select All active hosts to read the active roster. Save and repeat for each separate Zoom account.</li>
+<li>When the runtime allows provider operations, use Test connection beside the account. It tests authentication and reads today’s UTC recording list for each chosen host.
+For a first download, use <a href="/manual-run">Manual Run</a> with a known recording date. Set how far back to search in <a href="/settings#discoverySettings">Schedule and discovery</a>.</li>
+</ol>
+<h2>Scopes used by Zoom Capture</h2>
+<ul>
+<li><code>cloud_recording:read:list_user_recordings:admin</code> lists recordings for each selected host and tests recording access.</li>
+<li><code>cloud_recording:read:list_recording_files:admin</code> reads files for one meeting occurrence, including separate audio tracks, file sizes and fresh download links.</li>
+<li><code>user:read:list_users:admin</code> lists users. Add this only for All active hosts.</li>
+<li><code>meeting:read:list_past_participants:admin</code> reads attendance. Add this only when collecting participant attendance in Settings.</li>
+</ul>
+<p><a href="https://developers.zoom.us/docs/integrations/oauth-scopes-granular/">Zoom’s endpoint and scope mapping</a> ·
+<a href="https://developers.zoom.us/docs/internal-apps/s2s-oauth/">Zoom Server-to-Server authorization</a></p>
+</details>
+<details class="panel"><summary>Resolve a sign-in, recording access or empty-results problem</summary>
+<p>If authentication fails, check that all three values belong to the same active app. If the secret was rotated, edit the account and replace it.
+For a missing grant or denied host, confirm the scope and app owner’s role, activate the updated permissions, then test again.</p>
+<p>If a host has no recordings, check the host ID, UTC meeting date, Zoom cloud-recording settings and audio-only recording availability.
+Confirm the recording still exists in Zoom and has finished processing. Deleted or deactivated hosts may need separate recovery.
+A successful list test still needs a test download to verify media access.</p></details>
 <button type="button" id="addAccount">Add Account</button>
 <div class="table-responsive">
 <table id="accountsTable"><caption>Configured accounts and recording coverage</caption>
@@ -17,7 +49,7 @@
 <td><button type="button" data-action="edit" aria-label="Edit {{ account.custom_name }}">Edit</button>
 <button type="button" data-action="test" aria-label="Test connection for {{ account.custom_name }}" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Test connection</button>
 <button type="button" data-action="delete" aria-label="Delete {{ account.custom_name }}">Delete</button></td>
-<td data-field="test">No test this session</td>
+<td data-field="test">{% if account.connection_test %}{{ "Passed" if account.connection_test.passed else "Needs attention" }} · <time datetime="{{ account.connection_test.checked }}">{{ account.connection_test.checked|replace('T',' ')|replace('+00:00',' UTC') }}</time>{% else %}No test recorded for this configuration{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody></table></div>
@@ -31,7 +63,8 @@
 <input id="accountName" name="custom_name" required maxlength="240" aria-describedby="accountNameError">
 <span id="accountNameError"></span></p>
 <p><label for="zoomAccountId">Zoom Account ID (required)</label>
-<input id="zoomAccountId" name="account_id" required aria-describedby="zoomAccountIdError">
+<input id="zoomAccountId" name="account_id" required aria-describedby="credentialHelp zoomAccountIdError">
+<span id="credentialHelp">Find the Account ID, Client ID and Client Secret under App Credentials in the Zoom Marketplace.</span>
 <span id="zoomAccountIdError"></span></p>
 <p><label for="zoomClientId">Client ID (required)</label>
 <input id="zoomClientId" name="client_id" required aria-describedby="zoomClientIdError">
@@ -45,11 +78,6 @@
 <option value="all_active">All active hosts on this Zoom account</option></select><span id="hostModeError"></span></p>
 <p id="hostList" hidden><label for="hostIds">Zoom host IDs or emails (one per line, required for selected hosts)</label>
 <textarea name="host_ids" id="hostIds" rows="4" aria-describedby="hostIdsError"></textarea><span id="hostIdsError"></span></p>
-<details><summary>Setup directions and Zoom scopes</summary>
-<p>Activate an internal Server-to-Server OAuth app in the Zoom Marketplace. Copy its Account ID, Client ID and Client Secret into this form.</p>
-<p>Allow <code>cloud_recording:read:list_user_recordings:admin</code> and <code>cloud_recording:read:list_recording_files:admin</code>.
-All active hosts also requires <code>user:read:list_users:admin</code>. Reactivate the app after changing scopes.</p>
-<p><a href="https://developers.zoom.us/docs/internal-apps/">Zoom internal app documentation</a></p></details>
 <button type="submit">Save</button><button type="button" data-dismiss>Cancel</button>
 </form></dialog>
 <dialog id="deleteDialog" aria-labelledby="deleteTitle"><h2 id="deleteTitle">Confirm Delete</h2>

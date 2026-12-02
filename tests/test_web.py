@@ -99,6 +99,57 @@ class DashboardContract(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/logout").status_code, 405)
 
+    def test_getting_started_is_private_and_tracks_saved_evidence(self):
+        self.assertTrue(self.client.get("/getting-started").location.endswith("/setup"))
+        csrf = self.enroll()
+        def checklist():
+            page = BeautifulSoup(self.client.get("/getting-started").data, "html.parser")
+            self.assertEqual(len(page.select("main ol > li > h2")), 12)
+            self.assertFalse(page.select("main form, main button, main input"))
+            return page.get_text(" ", strip=True)
+
+        with patch("requests.sessions.Session.send", side_effect=AssertionError("provider request")):
+            fresh = checklist()
+            for evidence in ("0 of 0 enabled accounts", "No manual single-date download recorded",
+                             "Archive directory needs attention", "Operator review required"):
+                self.assertIn(evidence, fresh)
+            archive = self.root / "recordings"
+            archive.mkdir()
+            self.cfg.update_settings({"base_archive_path":str(archive)})
+            account = self.cfg.add_account("Fixture", "tenant", "client", "secret",
+                                           host_mode="all_active", host_ids=[])
+            endpoint = "/api/accounts/" + account["id"] + "/test"
+            with patch("app.ZoomClient") as factory:
+                factory.return_value.test_connection.return_value = {
+                    "authenticated":True, "hosts_checked":2, "discovery":"complete", "errors":[]}
+                self.assertTrue(self.post(endpoint, csrf).json["success"])
+                self.assertIn("1 of 1 enabled Zoom accounts passed", checklist())
+                self.assertIn("Passed", BeautifulSoup(self.client.get("/accounts").data, "html.parser")
+                              .select_one('[data-field="test"]').get_text())
+                factory.return_value.test_connection.return_value = {
+                    "authenticated":True, "hosts_checked":0, "discovery":"complete", "errors":[]}
+                empty = self.post(endpoint, csrf)
+                self.assertFalse(empty.json["success"])
+                self.assertIn("No recording hosts", empty.json["errors"][0])
+                self.assertIn("0 of 1 enabled Zoom accounts passed", checklist())
+                for incomplete in ({"discovery": "complete"}, None):
+                    factory.return_value.test_connection.return_value = incomplete
+                    response = self.post(endpoint, csrf)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertFalse(response.json["success"])
+                    self.assertEqual(response.json["discovery"], "incomplete")
+                    self.assertIn("test again", response.json["error"])
+                    self.assertFalse(self.cfg.get_account(account["id"])["connection_test"]["passed"])
+                self.cfg.update_account(account["id"], {"client_id":"new-client"})
+                self.assertNotIn("connection_test", self.cfg.get_account(account["id"]))
+                self.assertFalse(self.cfg.record_zoom_test(account, True))
+            self.app.config["OFFLINE_INSPECTION"] = True
+            self.assertEqual(self.post(endpoint, csrf).status_code, 409)
+            saved = checklist()
+            self.assertIn("1 of 1 enabled accounts have recording hosts selected", saved)
+            self.assertIn("Archive directory accessible", saved)
+            self.assertIn("Tests are paused", saved)
+
     def test_legacy_login_migrates_once_and_resets_session(self):
         salt = "test-salt"
         digest = hashlib.sha256((salt + self.password).encode()).hexdigest()
