@@ -94,6 +94,8 @@ jobs:
         run: |
           mkdir -p evidence
           docker run --rm --network none "$ZOOM_CAPTURE_IMAGE" check-runtime | tee evidence/runtime.json
+          jq -e '(.cryptography_openssl | startswith("OpenSSL 4.1.1 ")) and
+                 .staging_tls_disposition == ["python_tls"] and .blockers == []' evidence/runtime.json
       - name: Scan all severities and verify SBOM coverage
         if: ${{ !cancelled() && steps.scanner.outcome == 'success' && steps.build.outcome == 'success' }}
         run: bash tests/container/scan.sh inventory

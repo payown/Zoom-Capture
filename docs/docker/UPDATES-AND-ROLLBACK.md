@@ -1,5 +1,77 @@
 # Update or roll back an installation
 
+## RackNerd offline update from 0491d0c
+
+Run in Bash over the existing administrator SSH connection. These commands assume the standard Compose installation, an existing private `deployment.env`, and an independently mounted encrypted backup filesystem. Enter its actual mountpoint and the full SHA from the successful TLS qualification handoff when prompted. Keep this shell open through verification. The old service can continue serving the private dashboard while the replacement image builds.
+
+```bash
+set -euo pipefail
+umask 077
+cd /opt/zoom-capture
+OLD=0491d0c2770f05a634f7cd118529e982c0d6b520
+read -rp 'Qualified 40-character commit: ' NEW
+[[ "$NEW" =~ ^[0-9a-f]{40}$ && "$NEW" != "$OLD" ]]
+read -rp 'Existing encrypted backup mountpoint: ' BACKUP_MOUNT
+mountpoint -q "$BACKUP_MOUNT"
+test -f deployment.env
+test "$(git rev-parse HEAD)" = "$OLD"
+git diff --quiet && git diff --cached --quiet || exit 1
+zc() { docker compose --env-file deployment.env "$@"; }
+CID=$(zc ps -q zoom-capture)
+test "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$CID")" = "$OLD"
+test "$(docker inspect --format '{{json .Config.Cmd}}' "$CID")" = '["serve-paused"]'
+mounts() { docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source .Destination}}{{end}}{{end}}' "$1" | sed '/^$/d' | sort; }
+expected=$(printf '%s\n' '/srv/zoom-capture/archive /data/archive' '/srv/zoom-capture/logs /data/logs' '/srv/zoom-capture/state /data/state')
+test "$(mounts "$CID")" = "$expected"
+df -h /srv/zoom-capture "$BACKUP_MOUNT" /var/lib/docker
+docker image tag "$(docker inspect --format '{{.Image}}' "$CID")" "zoom-capture:rollback-$OLD"
+saved=$(mktemp -d "$HOME/zoom-capture-update-XXXXXXXX")
+cp -p deployment.env "$saved/deployment.env"
+printf 'Previous deployment file: %s\n' "$saved/deployment.env"
+git fetch origin codex/production-remediation
+git merge-base --is-ancestor "$OLD" "$NEW"
+git merge-base --is-ancestor "$NEW" origin/codex/production-remediation
+git checkout --detach "$NEW"
+test "$(git rev-parse HEAD)" = "$NEW"
+tag="zoom-capture:sha-$NEW"
+next=$(mktemp ./.deployment-next-XXXXXXXX)
+awk '!/^[[:space:]]*(export[[:space:]]+)?ZOOM_CAPTURE_(IMAGE|REVISION|COMMAND)[[:space:]]*=/' deployment.env > "$next"
+printf 'ZOOM_CAPTURE_IMAGE=%s\nZOOM_CAPTURE_REVISION=%s\nZOOM_CAPTURE_COMMAND=serve-paused\n' "$tag" "$NEW" >> "$next"
+newzc() { docker compose --env-file "$next" "$@"; }
+newzc config --format json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)["services"]["zoom-capture"]
+assert s["image"] == sys.argv[1] and s["command"] == ["serve-paused"]
+assert s["build"]["args"]["VCS_REF"] == sys.argv[2]
+assert {m["target"]:m["source"] for m in s["volumes"]} == {"/data/"+n:"/srv/zoom-capture/"+n for n in ("state","logs","archive")}
+' "$tag" "$NEW"
+newzc build --pull zoom-capture
+docker run --rm --network none "$tag" check-runtime
+```
+
+Confirm sufficient capacity for a full snapshot. Take and verify the backup while all writers are stopped. The snapshot contains the administrator, SQLite state, all installation keys, configuration, logs and archive. Escrow the deployment file and the printed backup name and digest privately and independently.
+
+```bash
+BK="$BACKUP_MOUNT/zoom-capture"
+sudo install -d -m 0700 -o 10001 -g 10001 "$BK"
+SNAP=pre-tls-$(date -u +%Y%m%dT%H%M%SZ)
+zc stop zoom-capture
+DIGEST=$(zc run --rm --no-deps -v "$BK:/backup" --entrypoint python zoom-capture docker_snapshot.py create "/backup/$SNAP")
+[[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+zc run --rm --no-deps -v "$BK:/backup:ro" --entrypoint python zoom-capture docker_snapshot.py verify "/backup/$SNAP" --digest "$DIGEST"
+printf 'Verified backup %s  SHA-256 %s\n' "$SNAP" "$DIGEST"
+mv -- "$next" deployment.env
+zc up -d --no-build --wait zoom-capture
+NEW_CID=$(zc ps -q zoom-capture)
+test "$(docker inspect --format '{{.Image}}' "$NEW_CID")" = "$(docker image inspect --format '{{.Id}}' "$tag")"
+test "$(mounts "$NEW_CID")" = "$expected"
+zc exec -T zoom-capture python service.py check-runtime
+zc exec -T zoom-capture python service.py check-config
+zc port zoom-capture 5000
+```
+
+Expect the configured loopback port, PyCA OpenSSL 4.1.1, CPython OpenSSL 3.5.9, `staging_tls_disposition: ["python_tls"]` and an empty runtime blocker list. Use the existing SSH tunnel and administrator password, confirm the offline inspection banner and compare the dashboard inventory. Leave the deployment command at `serve-paused`. If backup verification fails before cutover, the original stopped container can resume with `zc start zoom-capture`. For a failure after cutover, stop the candidate, preserve its state and use the saved deployment file, rollback image and verified pre-update snapshot on fresh storage. [Restore commands](BACKUP-AND-RESTORE.md#restore-into-a-fresh-installation-or-perform-a-drill)
+
 ## Before changing the image
 
 1. Check the candidate's tests, image scan, architecture and runtime report. Record the current source revision, image ID and deployment file privately. With `zc() { docker compose --env-file deployment.env "$@"; }` defined in the installation directory, run `zc images` and `docker inspect "$(zc ps -q zoom-capture)" --format '{{.Image}}'`. Save the old image under a unique local tag if the installation previously used a shared tag.
@@ -14,9 +86,7 @@ Stop new work immediately. Preserve the upgraded state, newer receipts and newer
 
 ## Which upgrade path CI exercises
 
-The qualification workflow rehearses both directions against two local image tags. Its previous application comes from Git commit `4693cf4182b7492ad8220027fe5ee66d330237c8` and uses the candidate's exact native runtime and locked dependencies. It enrolls an owner, archives synthetic provider media, captures a pre-upgrade backup, starts the candidate paused and restores the previous snapshot under the previous application on fresh storage. It checks complete job history, media and queue receipts, encrypted Zoom and Dropbox credentials, keys, schema transition and preservation of a recording added after upgrade. This covers the application transition on that runtime. Rehearse changes of operating system, CPU architecture, storage or native runtime separately. [Two-image qualification](../../tests/container/upgrade.py) · [Container results](CONTAINER-TEST-RESULTS.md)
-
-The two rehearsal images use the candidate's native admission check. The older application's original check expects Debian FFmpeg package names. The rehearsal checkpoints its stopped database before invoking its historical backup command. Application modules, schema and backup format in the previous image come from the recorded commit.
+The native jobs rebuild deployed revision `0491d0c2770f05a634f7cd118529e982c0d6b520` with its original Dockerfile and hash-locked wheels. One rehearsal begins there with PyCA 50.0.2 / OpenSSL 4.0.3. A second retains the schema migration from `4693cf4182b7492ad8220027fe5ee66d330237c8`, using its original application and matching dependency lock on the deployed native base. That older application uses the deployed image admission adapter for the source-built FFmpeg. Each upgrade opens the same synthetic storage using the candidate's actual wheel, signs in with the existing password, compares all installation keys and encrypted grants, validates recorded media and queue receipts, then restores the previous snapshot into fresh directories. [Two-image qualification](../../tests/container/upgrade.py)
 
 ## Preserve the exact image for rollback or transfer
 

@@ -158,14 +158,6 @@ def qualify(*, inspect_installation=True):
     result["revision"] = os.environ.get("ZOOM_CAPTURE_REVISION", "unknown")
     result["upstream_version_review"] = review_items(result)
     problems = set(result["upstream_version_review"])
-    # Application-specific staging assessment for the exact November versions.
-    # Review each upstream advisory and its prerequisites in RUNTIME-QUALIFICATION.
-    tls_review = []
-    for name, version in (("python_tls", "3.5.9"), ("cryptography_openssl", "4.0.3")):
-        if name in problems and result[name].split()[:2] == ["OpenSSL", version]:
-            problems.remove(name)
-            tls_review.append(name)
-    result["staging_tls_disposition"] = tls_review
     # Load the same CA file that Requests selects for its default HTTPS adapter.
     context = create_urllib3_context()
     context.load_verify_locations(cafile=requests_ca_bundle())
@@ -213,6 +205,13 @@ def qualify(*, inspect_installation=True):
         "dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n",
         "libssl3t64", "libsqlite3-0", "libc6", "libzstd1", "ca-certificates"
     ).splitlines()
+    # Bind the offline staging exception to the reviewed Debian package and loaded runtime.
+    result["staging_tls_disposition"] = []
+    if ("python_tls" in problems and result["python_tls"].split()[:2] == ["OpenSSL", "3.5.9"]
+            and any(re.fullmatch(r"libssl3t64:(amd64|arm64)=3\.5\.9-1~deb13u1", package)
+                    for package in result["system_packages"])):
+        problems.remove("python_tls")
+        result["staging_tls_disposition"].append("python_tls")
     dependencies = {}
     targets = [sys.executable, shutil.which("ffmpeg"), shutil.which("ffprobe")]
     for module in ("_ssl", "_sqlite3", "cryptography.hazmat.bindings._rust"):

@@ -13,6 +13,7 @@ import tempfile
 
 
 PREVIOUS = "4693cf4182b7492ad8220027fe5ee66d330237c8"
+DEPLOYED = "0491d0c2770f05a634f7cd118529e982c0d6b520"
 SERVICE = "zoom-capture"
 MODULES = (
     "app archive_store config_manager container_runtime discovery_state docker_snapshot "
@@ -26,7 +27,7 @@ TEMPLATES = (
 JAVASCRIPT = "accounts app auth dropbox jobs logs settings stats".split()
 
 
-def prepare_previous(context, current_tag):
+def prepare_previous(context, deployed_tag):
     """Export only reviewed application assets from the trusted immutable Git object."""
     files = [*(n + ".py" for n in MODULES), *("templates/" + n + ".html" for n in TEMPLATES),
              *("static/js/" + n + ".js" for n in JAVASCRIPT), "static/css/style.css", "requirements-wheels.txt"]
@@ -35,15 +36,16 @@ def prepare_previous(context, current_tag):
         target.parent.mkdir(parents=True, exist_ok=True)
         # Image admission inventories the native FFmpeg build. The older adapter
         # queried package names for Debian's FFmpeg, which this runtime does not ship.
-        content = (Path(name).read_bytes() if name == "container_runtime.py" else
-                   subprocess.check_output(["git", "show", PREVIOUS + ":" + name]))
+        source = DEPLOYED if name == "container_runtime.py" else PREVIOUS
+        content = subprocess.check_output(["git", "show", source + ":" + name])
         target.write_bytes(content)
     previous_lock = (context / "app/requirements-wheels.txt").read_text().splitlines()
-    if previous_lock != Path("requirements-wheels.txt").read_text().splitlines():
+    deployed_lock = subprocess.check_output(["git", "show", DEPLOYED + ":requirements-wheels.txt"], text=True)
+    if previous_lock != deployed_lock.splitlines():
         raise RuntimeError("Requalify the previous image's dependencies before reusing this native base.")
     # /app is image-owned. Replacing the directory also excludes modules introduced by the candidate.
     (context / "Dockerfile").write_text(
-        f"FROM {current_tag}\nUSER root\nRUN find /app -mindepth 1 -delete\nCOPY app/ /app/\n"
+        f"FROM {deployed_tag}\nUSER root\nRUN find /app -mindepth 1 -delete\nCOPY app/ /app/\n"
         f"ENV ZOOM_CAPTURE_REVISION={PREVIOUS}\nLABEL org.opencontainers.image.revision={PREVIOUS}\n"
         "USER 10001:10001\n", encoding="utf-8")
 
@@ -56,12 +58,16 @@ def image_probe(mode, state=Path("/data/state"), root=Path("/data/archive"), exp
     from unittest.mock import patch
 
     from archive_store import ArchiveStore
+    from cryptography import __version__ as pyca_version
+    from cryptography.hazmat.backends.openssl.backend import backend
     from config_manager import ConfigManager
     from dropbox_archive import DropboxArchive
     from worker_runtime import RunLedger
 
     config = ConfigManager(state / "config.json")
     dbpath = state / "zoom_capture.db"
+    expected = ("50.0.2", "4.0.3") if os.environ["ZOOM_CAPTURE_REVISION"] in (PREVIOUS, DEPLOYED) else ("51.0.0", "4.1.1")
+    assert (pyca_version, backend.openssl_version_text().split()[1]) == expected
     with patch("requests.sessions.Session.send", side_effect=AssertionError("External requests disabled")):
         store = ArchiveStore(dbpath)
         if mode == "seed":
@@ -94,26 +100,27 @@ def image_probe(mode, state=Path("/data/state"), root=Path("/data/archive"), exp
             upgraded_schema = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='dropbox_unknown'").fetchone())
         # Synthetic high-entropy credentials and recording evidence stay out of the displayed CI log.
         private_inputs = [grant, account["client_secret"], file_hash, row, history, config.load()["installation_id"]]
-        for kind in ("session.key", "credentials.key"):
-            private_inputs.append((state / ".zoom-capture-secrets" / kind).read_text())
+        private_inputs.append(config.get_auth()["password_hash"])
+        for key in sorted((state / ".zoom-capture-secrets").glob("*.key")):
+            private_inputs.append((key.name, key.read_bytes().hex()))
         digest = hashlib.sha256(json.dumps(private_inputs).encode()).hexdigest()
         print(json.dumps({"witness": digest, "upgraded_schema": upgraded_schema,
                           "revision": os.environ["ZOOM_CAPTURE_REVISION"]}))
 
 
-def run_rehearsal():
+def run_rehearsal(previous, deployed_tag, candidate_tag):
     from http.cookiejar import CookieJar
     from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
     from qualification import command, directory, http, until
 
     revision = command("git", "rev-parse", "HEAD").stdout.strip()
-    if not re.fullmatch(r"[a-f0-9]{40}", revision) or revision == PREVIOUS:
+    if not re.fullmatch(r"[a-f0-9]{40}", revision) or revision == previous:
         raise RuntimeError("The rehearsal needs a distinct candidate commit.")
     suffix = secrets.token_hex(5)
     current_tag = f"zoom-capture:upgrade-{revision[:12]}-{suffix}"
-    previous_tag = f"zoom-capture:rollback-{PREVIOUS[:12]}-{suffix}"
-    command("docker", "tag", os.environ["ZOOM_CAPTURE_IMAGE"], current_tag)
+    previous_tag = f"zoom-capture:rollback-{previous[:12]}-{suffix}"
+    command("docker", "tag", candidate_tag, current_tag)
     os.environ.update(COMPOSE_PROJECT_NAME="zc-upgrade-" + suffix,
                       ZOOM_CAPTURE_GATEWAY="172.30.249.1", ZOOM_CAPTURE_SUBNET="172.30.249.0/28")
     with socket.socket() as sock:
@@ -155,10 +162,13 @@ def run_rehearsal():
         return build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
 
     try:
-        with tempfile.TemporaryDirectory() as context:
-            prepare_previous(Path(context), current_tag)
-            subprocess.run(["docker", "build", "--network", "none", "--pull=false", "-t", previous_tag, context],
-                           check=True, timeout=300)
+        if previous == DEPLOYED:
+            command("docker", "tag", deployed_tag, previous_tag)
+        else:
+            with tempfile.TemporaryDirectory() as context:
+                prepare_previous(Path(context), deployed_tag)
+                subprocess.run(["docker", "build", "--network", "none", "--pull=false", "-t", previous_tag, context],
+                               check=True, timeout=300)
         for target in (live, restored):
             command("sudo", "sh", "docker/prepare-storage.sh", str(target))
         directory(backups)
@@ -175,7 +185,7 @@ def run_rehearsal():
         until(lambda: http(browser, "/api/status?job_id=" + job)["selected_run"]["state"] != "running",
               "Previous image recording job")
         before = probe("seed")
-        assert before["revision"] == PREVIOUS and not before["upgraded_schema"]
+        assert before["revision"] == previous and before["upgraded_schema"] == (previous == DEPLOYED)
         compose("stop")
         # This older snapshot format requires a closed SQLite main database.
         # Quiesce it under the same ownership locks without changing its schema.
@@ -204,7 +214,7 @@ def run_rehearsal():
         os.environ.update(ZOOM_CAPTURE_IMAGE=previous_tag, ZOOM_CAPTURE_DATA_ROOT=str(restored))
         snapshot("restore", digest)
         serve(previous_tag, restored)
-        check(PREVIOUS, False)
+        check(previous, previous == DEPLOYED)
         command("docker", "run", "--rm", "--network", "none", "--read-only",
                 "-v", str(live / "archive") + ":/saved:ro", "--entrypoint", "python", current_tag,
                 "-c", "from pathlib import Path; import hashlib; files=list(Path('/saved').rglob('*.m4a')); "
@@ -225,4 +235,15 @@ if __name__ == "__main__":
             raise SystemExit("Unrecognized qualification operation.")
         image_probe(sys.argv[1], expected_source=Path("/tmp/fixture.m4a") if sys.argv[1] == "seed" else None)
     else:
-        run_rehearsal()
+        candidate_tag = os.environ["ZOOM_CAPTURE_IMAGE"]
+        deployed_tag = "zoom-capture:deployed-" + secrets.token_hex(5)
+        with tempfile.TemporaryFile() as source:
+            subprocess.run(["git", "archive", DEPLOYED], stdout=source, check=True)
+            source.seek(0)
+            subprocess.run(["docker", "build", "--build-arg", "VCS_REF=" + DEPLOYED,
+                            "-t", deployed_tag, "-"], stdin=source, check=True, timeout=1200)
+        try:
+            for previous in (PREVIOUS, DEPLOYED):
+                run_rehearsal(previous, deployed_tag, candidate_tag)
+        finally:
+            subprocess.run(["docker", "image", "rm", deployed_tag], check=True)
