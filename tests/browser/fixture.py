@@ -1,4 +1,6 @@
 """Run the real Flask routes against disposable state for the Chromium regression suite."""
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -9,6 +11,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from cryptography.fernet import Fernet
 from werkzeug.serving import make_server
@@ -19,12 +22,34 @@ from archive_store import ArchiveStore
 from runtime_secrets import bootstrap_token
 
 
+def synthetic_token(transport, request, **unused):
+    """The browser's synthetic issuer has one token endpoint. Deny all other traffic."""
+    from requests import Response
+    if request.method != "POST" or request.url != "https://api.dropboxapi.com/oauth2/token":
+        raise AssertionError("Unexpected provider request in browser fixture")
+    fields = parse_qs(request.body)
+    verifier = fields.get("code_verifier", [""])[0]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    if (fields.get("grant_type") != ["authorization_code"] or
+            fields.get("redirect_uri") != ["http://localhost:5500/oauth/dropbox/callback"] or
+            fields.get("client_id") != ["browserFixture"] or fields.get("code") != ["fixture-" + challenge] or
+            not 43 <= len(verifier) <= 128):
+        raise AssertionError("Unexpected authorization-code exchange in browser fixture")
+    response = Response()
+    response.status_code = 200
+    response._content = json.dumps({"account_id": "synthetic-browser-account",
+                                    "scope": "account_info.read files.metadata.read files.content.write",
+                                    "refresh_token": secrets.token_urlsafe(48)}).encode()
+    response._content_consumed = True
+    return response
+
+
 def main():
     # Child-owned keys ensure no secret or configuration is inherited from an installation.
     os.environ["ZOOM_CAPTURE_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="zoom-browser-") as folder, patch(
-        "requests.sessions.Session.send", side_effect=AssertionError("Zoom HTTP is disabled in browser fixtures")
+        "requests.sessions.Session.send", new=synthetic_token
     ):
         root = Path(folder).resolve()
         archive, logs = root / "archive", root / "logs"
