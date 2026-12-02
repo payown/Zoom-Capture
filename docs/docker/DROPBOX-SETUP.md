@@ -28,7 +28,7 @@ Dropbox documents an HTTP exception for localhost and exact matching against reg
 ## Verify the account and destination
 
 1. Enter the **Dropbox archive folder**. Leave it blank to use the app’s permitted root. For App folder access, enter `/Recordings` for an existing Recordings subfolder inside the app folder. With Full Dropbox access, enter an absolute path within the authorizing user’s personal namespace. Create the destination in Dropbox first and review its existing membership and sharing settings.
-2. Choose **Check connection, folder and space**. Compare the returned account ID and destination with the intended archive. **Verify write access with a test file** writes and independently checks a uniquely named disposable text file. You can remove it yourself in Dropbox.
+2. Choose **Check connection, folder and space**. Compare the account ID, verified email when available, and destination with the intended archive. The email is shown only for this check. The stable Dropbox ID binds the account to the archive. **Verify write access with a test file** writes and independently checks a uniquely named disposable text file. You can remove it yourself in Dropbox. [Dropbox account identity](https://docs.dropboxapi.com/dropbox-api/api-reference/user-endpoints/users/get-current-account)
 3. Leave **Keep all verified local recordings** selected. Enable uploads and save only when the operator has approved this destination. Starting the scheduler permits queue processing for existing verified recordings and can contact enabled Zoom accounts. Review pending bytes and verified receipts after the first controlled upload. [Live Dropbox acceptance](DROPBOX-ACCEPTANCE.md)
 
 ## Reauthorize and disconnect

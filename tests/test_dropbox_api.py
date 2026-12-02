@@ -78,6 +78,17 @@ class DropboxAPITests(unittest.TestCase):
         self.assertEqual(denied.exception.kind, "action")
         self.assertEqual(self.post.call_count, 1)
 
+    def test_destination_check_reports_verified_email_without_using_it_as_identity(self):
+        profile = {"account_id":"stable-id", "email":"owner@example.test"}
+        for verified in (True, False):
+            with self.subTest(verified=verified), patch.object(self.client, "call", side_effect=[
+                profile | {"email_verified":verified}, {"used":12, "allocation":{"allocated":32}}
+            ]) as call:
+                result = self.client.check("")
+                self.assertEqual(result["account_id"], "stable-id")
+                self.assertEqual(result["verified_email"], profile["email"] if verified else None)
+                self.assertEqual([c.args[0] for c in call.call_args_list], ["users/get_current_account", "users/get_space_usage"])
+
     def test_rate_limits_outages_quota_permission_and_missing_paths(self):
         for code, tags, kind in [
             (429, {}, "throttle"), (503, {}, "retry"), (409, {".tag":"path","path":{".tag":"insufficient_space"}}, "action"),

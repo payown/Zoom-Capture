@@ -198,15 +198,18 @@ class DropboxClient:
             raise DropboxError("The selected Dropbox folder is missing. Select an existing folder.", "action")
         return meta["id"]
 
-    def account(self):
-        account = self.call("users/get_current_account").get("account_id")
-        if not account:
+    def _account_profile(self):
+        profile = self.call("users/get_current_account")
+        if not isinstance(profile.get("account_id"), str) or not profile["account_id"]:
             raise DropboxError("Dropbox account identity could not be confirmed.", "action")
-        return account
+        return profile
+
+    def account(self):
+        return self._account_profile()["account_id"]
 
     def check(self, root, write=False):
         root = validate_root(root)
-        account = self.account()
+        profile = self._account_profile()
         folder = self.folder_id(root)
         usage = self.call("users/get_space_usage")
         if write:
@@ -218,7 +221,9 @@ class DropboxClient:
             digest = hashlib.sha256(hashlib.sha256(data).digest()).hexdigest()
             if not returned or returned.get("content_hash") != digest or returned.get("size") != len(data):
                 raise DropboxError("Dropbox write check could not verify the disposable file.", "verification")
-        return {"account_id": account, "used": usage.get("used"), "allocated": usage.get("allocation", {}).get("allocated")}
+        email = profile.get("email") if profile.get("email_verified") is True else None
+        return {"account_id": profile["account_id"], "verified_email": email if isinstance(email, str) else None,
+                "used": usage.get("used"), "allocated": usage.get("allocation", {}).get("allocated")}
 
     @staticmethod
     def commit(path):

@@ -92,7 +92,8 @@ for (const [id, write] of [["testDropbox", false], ["writeDropbox", true]]) {
         const info = await dropboxPost("test", {root: dropboxPolicy.elements.root.value, write});
         const usage = info.used == null ? "" : " Used " + formatBytes(info.used) + ".";
         const total = info.allocated == null ? "" : " Allocated " + formatBytes(info.allocated) + ".";
-        showToast(info.message + " Account " + info.account_id + ". Destination " + info.destination + "." + usage + total);
+        const email = info.verified_email ? " Verified email " + info.verified_email + "." : "";
+        showToast(info.message + email + " Account ID " + info.account_id + ". Destination " + info.destination + "." + usage + total);
     });
 }
 

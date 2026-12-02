@@ -184,7 +184,8 @@ def test_connection():
     write = data.get("write") is True
     info = inspect_folder(config().get_dropbox(secrets=True), root, write)
     msg = "Verified write access. The test file is in the destination folder." if write else "Account and destination are accessible."
-    return jsonify(message=msg, account_id=info.get("account_id"), destination=root or "App access root",
+    return jsonify(message=msg, account_id=info.get("account_id"), verified_email=info.get("verified_email"),
+                   destination=root or "App access root",
                    used=info.get("used"), allocated=info.get("allocated"))
 
 
