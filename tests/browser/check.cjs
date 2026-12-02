@@ -178,8 +178,8 @@ async function main() {
           await dialog.waitFor();
           await page.waitForFunction(() => document.activeElement.closest("dialog[open]"));
           await scan(page,"Accounts / " + label.split(" ")[0] + " dialog");
-          const selectors = label.startsWith("Edit") ? ["#secretHint", "#hostIds"] :
-            label.startsWith("Delete") ? ["#deleteName"] : [];
+          const selectors = label.startsWith("Edit") ? ["#credentialHelp", "#secretHint", "#hostIds"] :
+            label.startsWith("Delete") ? ["#deleteName"] : ["#credentialHelp"];
           for (const selector of selectors) {
             const contrast = await dialog.locator(selector).evaluate(node => {
               const rgb = css => css.match(/[\d.]+/g).slice(0,3).map(Number).map(c => {
