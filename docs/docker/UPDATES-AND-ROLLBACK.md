@@ -59,7 +59,7 @@ zc exec -T zoom-capture python service.py check-config
 test "$(zc port zoom-capture 5000)" = "127.0.0.1:5000"
 ```
 
-Expect the configured loopback port, PyCA OpenSSL 4.1.1, CPython OpenSSL 3.5.9, `staging_tls_disposition: ["python_tls"]` and an empty runtime blocker list. Use the existing SSH tunnel and administrator password, confirm the offline inspection banner and compare the dashboard inventory. Leave the deployment command at `serve-paused`. If backup verification fails before cutover, the original stopped container can resume with `zc start zoom-capture`. For a failure after cutover, stop the candidate, preserve its state and use the escrowed deployment file, rollback image and verified pre-update snapshot on fresh storage. [RackNerd rollback commands](RACKNERD-RECOVERY.md#restore-or-roll-back)
+Expect the configured loopback port, PyCA OpenSSL 4.1.1, CPython OpenSSL 3.5.10, SQLite 3.55.0, `upstream_version_review: []` and an empty runtime blocker list. Use the existing SSH tunnel and administrator password, confirm the offline inspection banner and compare the dashboard inventory. Leave the deployment command at `serve-paused`. If backup verification fails before cutover, the original stopped container can resume with `zc start zoom-capture`. For a failure after cutover, stop the candidate, preserve its state and use the escrowed deployment file, rollback image and verified pre-update snapshot on fresh storage. [RackNerd rollback commands](RACKNERD-RECOVERY.md#restore-or-roll-back)
 
 ## Before changing the image
 

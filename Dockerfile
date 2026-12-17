@@ -1,23 +1,23 @@
 FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 
 # UTC epoch of the signed package snapshot. Native build tools inherit it.
-ARG SOURCE_DATE_EPOCH=1796079600
+ARG SOURCE_DATE_EPOCH=1797462000
 
 # Signed, dated indexes lock transitive OS dependencies on both architectures.
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
-    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261130T230000Z/ trixie main' \
-    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261130T230000Z/ trixie-security main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261216T230000Z/ trixie main' \
+    'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261216T230000Z/ trixie-security main' \
     > /etc/apt/sources.list
 
 FROM base AS sqlite-build
 WORKDIR /build
-ADD --checksum=sha256:0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9 https://sqlite.org/2026/sqlite-amalgamation-3540100.zip sqlite.zip
+ADD --checksum=sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782 https://sqlite.org/2026/sqlite-amalgamation-3550000.zip sqlite.zip
 RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev patchelf \
  && python -m zipfile -e sqlite.zip . \
  && cc -shared -fPIC -O2 -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA \
        -Wl,-soname,libsqlite3.so.0 -Wl,-z,relro,-z,now -o libsqlite3.so.0 \
-       sqlite-amalgamation-3540100/sqlite3.c -lm -ldl -lpthread \
+       sqlite-amalgamation-3550000/sqlite3.c -lm -ldl -lpthread \
  && cp "$(python -c 'import _sqlite3; print(_sqlite3.__file__)')" /build/ \
  && patchelf --replace-needed libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3.so.0 /build/_sqlite3.*.so
 
@@ -37,6 +37,8 @@ RUN apt-get update && apt-get install --no-install-recommends -y gcc libc6-dev m
 FROM base AS runtime-files
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN apt-get update && apt-get -y upgrade \
+ && test "$(dpkg-query -W -f='${Version}' libssl3t64)" = '3.5.10-1~deb13u1' \
+ && python -c "import ssl; assert ssl.OPENSSL_VERSION_INFO[:3] == (3, 5, 10)" \
  && groupadd --gid 10001 capture \
  && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --home-dir /nonexistent --shell /usr/sbin/nologin capture \
  && chage --lastday 2026-11-30 capture \
@@ -51,7 +53,7 @@ COPY --from=sqlite-build /build/libsqlite3.so.0 /opt/zoom-capture/lib/libsqlite3
 COPY --from=sqlite-build /build/_sqlite3.*.so /usr/local/lib/python3.13/lib-dynload/
 COPY --from=media-build /build/ffmpeg /build/ffprobe /usr/local/bin/
 COPY --from=media-build /build/COPYING.LGPLv2.1 /usr/local/share/doc/ffmpeg/COPYING.LGPLv2.1
-RUN python -c "import pathlib,sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.54.1' and '/opt/zoom-capture/lib/libsqlite3.so.0' in pathlib.Path('/proc/self/maps').read_text()"
+RUN python -c "import pathlib,sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version == '3.55.0' and '/opt/zoom-capture/lib/libsqlite3.so.0' in pathlib.Path('/proc/self/maps').read_text()"
 WORKDIR /app
 COPY requirements-wheels.txt .
 RUN python -m pip install --no-compile --no-cache-dir --disable-pip-version-check --require-hashes -r requirements-wheels.txt \

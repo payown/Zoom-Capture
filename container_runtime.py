@@ -181,7 +181,7 @@ def qualify(*, inspect_installation=True):
             result["observed_journal"] = db.execute("PRAGMA journal_mode").fetchone()[0]
             if db.execute("SELECT value FROM probe").fetchone() != (1,):
                 problems.add("sqlite transaction")
-    if (result["sqlite"] != "3.54.1" or result["observed_journal"] != "wal" or sqlite3.threadsafety != 3
+    if (result["sqlite"] != "3.55.0" or result["observed_journal"] != "wal" or sqlite3.threadsafety != 3
             or "/opt/zoom-capture/lib/libsqlite3.so.0" not in result["sqlite_libraries"]):
         problems.add("sqlite runtime")
     if inspect_installation and (STATE / "zoom_capture.db").is_file():
@@ -205,13 +205,9 @@ def qualify(*, inspect_installation=True):
         "dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n",
         "libssl3t64", "libsqlite3-0", "libc6", "libzstd1", "ca-certificates"
     ).splitlines()
-    # Bind the offline staging exception to the reviewed Debian package and loaded runtime.
-    result["staging_tls_disposition"] = []
-    if ("python_tls" in problems and result["python_tls"].split()[:2] == ["OpenSSL", "3.5.9"]
-            and any(re.fullmatch(r"libssl3t64:(amd64|arm64)=3\.5\.9-1~deb13u1", package)
-                    for package in result["system_packages"])):
-        problems.remove("python_tls")
-        result["staging_tls_disposition"].append("python_tls")
+    if not any(re.fullmatch(r"libssl3t64:(amd64|arm64)=3\.5\.10-1~deb13u1", package)
+               for package in result["system_packages"]):
+        problems.add("Debian OpenSSL package")
     dependencies = {}
     targets = [sys.executable, shutil.which("ffmpeg"), shutil.which("ffprobe")]
     for module in ("_ssl", "_hashlib", "_sqlite3", "cryptography.hazmat.bindings._rust"):

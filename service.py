@@ -276,8 +276,6 @@ def main(argv=None):
                     report = qualify(inspect_installation=False)
                     if report["blockers"]:
                         parser.error("Unsupported container runtime: " + ", ".join(report["blockers"]))
-                    if report["staging_tls_disposition"]:
-                        logging.warning("Runtime has a staging-only TLS advisory disposition. Run check-runtime before production acceptance.")
                     if (config_path.is_file() and config.get_auth() and "FLASK_SECRET_KEY" not in os.environ
                             and not (directory / ".zoom-capture-secrets" / "session.key").is_file()):
                         parser.error("The enrolled installation is missing its signing key. Restore the matching backup.")
