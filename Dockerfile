@@ -38,7 +38,7 @@ FROM base AS runtime-files
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN apt-get update && apt-get -y upgrade \
  && test "$(dpkg-query -W -f='${Version}' libssl3t64)" = '3.5.10-1~deb13u1' \
- && python -c "import ssl; assert ssl.OPENSSL_VERSION_INFO[:3] == (3, 5, 10)" \
+ && python -c "import ssl; print(ssl.OPENSSL_VERSION); raise SystemExit(not ssl.OPENSSL_VERSION.startswith('OpenSSL 3.5.10 '))" \
  && groupadd --gid 10001 capture \
  && useradd --uid 10001 --gid 10001 --no-create-home --no-log-init --home-dir /nonexistent --shell /usr/sbin/nologin capture \
  && chage --lastday 2026-11-30 capture \
