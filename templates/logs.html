@@ -2,6 +2,8 @@
 {% block title %}Logs · Zoom Capture{% endblock %}
 {% block scripts %}<script src="/static/js/logs.js" defer></script>{% endblock %}
 {% block content %}<h1>Logs</h1>
+<p>Choose the UTC date of the run you are investigating. Start with errors and warnings.
+If a log filled up during that day, choose an earlier file under Log file. Downloads may contain private recording or host details.</p>
 <section class="panel"><h2>Run log</h2>
 <form id="logForm"><div class="fields"><label class="field">Log date (UTC)<input type="date" id="logDate" value="{{ today }}" required></label>
 <label class="field">Log file<select id="rotation"><option value="0">Current file</option></select></label>

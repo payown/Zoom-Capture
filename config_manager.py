@@ -48,6 +48,12 @@ class AccountNameConflict(ConfigError):
     """Another configured account already owns the requested display name."""
 
 
+class SettingError(ConfigError):
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+
+
 DROPBOX_DEFAULTS = {
     "enabled": False, "root": "", "app_key": "", "account_id": "",
     "retention": "keep", "retention_days": 30, "delete_authorized": False,
@@ -116,7 +122,7 @@ def _validate(config):
     try:
         ZoneInfo(config["timezone"])
     except (ZoneInfoNotFoundError, ValueError, TypeError):
-        raise ConfigError("Select a valid IANA time zone.") from None
+        raise SettingError("timezone", "Enter a time zone such as America/Los_Angeles or UTC.") from None
     for field in ("reconciliation_days", "history_days", "participant_retention_days"):
         if type(config[field]) is not int or not 1 <= config[field] <= 3650:
             raise ConfigError(f"{field} must be an integer from 1 to 3650.")
@@ -226,7 +232,7 @@ class ConfigManager:
     def check_mounted_paths(self, config):
         for field, path in self._mounted_paths.items():
             if field in config and config[field] != path:
-                raise ConfigError(f"In Docker, {field} must be {path}. Configure its host directory in Compose.")
+                raise SettingError(field, f"In Docker, use {path} here. Configure its host directory in Compose.")
 
     def _write(self, config):
         _validate(config)
@@ -290,10 +296,14 @@ class ConfigManager:
         with self._lock:
             yield self.get_dropbox(secrets=True)
 
-    def update_dropbox(self, updates, *, revision):
+    def update_dropbox(self, updates, *, revision, owner_session=None):
         """Apply one authenticated edit only if the config has not changed meanwhile."""
         with self._lock:
             config = self._read()
+            if owner_session is not None:
+                expires = config.get("auth", {}).get("sessions", {}).get(owner_session, 0)
+                if expires <= time.time():
+                    raise ConfigError("Your sign-in expired. Sign in and start a new Dropbox authorization.")
             old = DROPBOX_DEFAULTS | config.get("dropbox", {})
             if revision != old["revision"]:
                 raise ConfigError("Dropbox settings changed. Reload the page and review them before trying again.")
@@ -474,10 +484,28 @@ class ConfigManager:
                     if "custom_name" in changes:
                         _check_name(config["accounts"], changes["custom_name"], acct)
                         changes["custom_name"] = changes["custom_name"].strip()
+                    if changes.keys() & {"client_id", "client_secret", "host_mode", "host_ids"}:
+                        acct.pop("connection_test", None)
                     acct.update(changes)
                     self.save(config)
                     return self._decrypt_account(acct)
         return None
+
+    def record_zoom_test(self, tested, passed):
+        """Attach a dated result only to the grant and host selection that were tested."""
+        with self._lock:
+            config = self._read()
+            account = next((a for a in config["accounts"] if a["id"] == tested["id"]), None)
+            if account is None:
+                return False
+            current = self._decrypt_account(account)
+            if any(current.get(k) != tested.get(k) for k in (
+                "account_id", "client_id", "client_secret", "host_mode", "host_ids"
+            )):
+                return False
+            account["connection_test"] = {"passed": passed, "checked": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            self._write(self._encrypted(config))
+            return True
 
     def delete_account(self, account_id):
         with self._lock:

@@ -3,6 +3,7 @@
 {% block scripts %}<script src="/static/js/jobs.js" defer></script>{% endblock %}
 {% block content %}
 <h1>Dashboard</h1>
+<p><a href="/getting-started">Open the Getting Started checklist</a> to review setup progress or configure another account.</p>
 <section class="panel"><h2>Service health</h2>
 <dl><dt>Dashboard and local database</dt><dd>Responding</dd>
 <dt>Local archive directory</dt><dd>{{ "Accessible to the service" if archive_available else "Unconfigured or unavailable" }}</dd>
@@ -21,16 +22,17 @@ Pending upload size {{ dropbox_report.pending_bytes|filesizeformat(true) }}.</p>
 {% if dropbox_report.connection_warning %}<p>{{ dropbox_report.connection_warning }}</p>{% endif %}
 {% else %}<p>Dropbox disconnected. Recordings use the configured local archive.</p>{% endif %}
 <a href="/dropbox">Dropbox connection, upload queue and verification</a></section>
-<section class="panel"><h2>Scheduling</h2><dl class="metrics">
+<section class="panel" id="scheduling"><h2>Scheduling</h2><p>Active scheduling starts automatic jobs at the configured time. Pausing scheduling lets work already in progress finish.</p><dl class="metrics">
 <div><dt>Scheduler</dt><dd id="schedulerHealth">{{ status.scheduler_state }}</dd></div>
 <div><dt>Next scheduled run</dt><dd id="nextRun">{{ status.next_run_time or "None scheduled" }}</dd></div>
 <div><dt>Enabled accounts</dt><dd>{{ enabled_count }} of {{ total_count }}</dd></div></dl>
 <p id="clockFault">{{ status.scheduler_error or "" }}</p>
 <p id="pendingSchedule" role="status" aria-atomic="true"></p>
 <p id="retentionState"></p>
-<div class="actions"><button id="startClock" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Start scheduling</button><button id="stopClock" type="button" class="secondary">Stop scheduling</button><a href="/manual-run">Run manually</a></div></section>
+<div class="actions"><button id="startClock" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Start scheduling</button><button id="stopClock" type="button" class="secondary" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Stop scheduling</button><a href="/manual-run">{{ "Review manual run options (downloads paused)" if config.OFFLINE_INSPECTION else "Run manually" }}</a></div></section>
 {% include "_job_status.html" %}
 <section class="panel" id="coverage" data-page="{{ coverage_page }}" aria-labelledby="coverageHeading"><h2 id="coverageHeading">Unresolved recording coverage</h2>
+<p>A gap identifies a host, date range or recording the service could not fully check. Review its reason, confirm access to that host and use reconciliation to retry.</p>
 <p id="coverageStatus" role="status" aria-atomic="true">Checking unresolved coverage…</p>
 <ul id="coverageList"></ul><div class="actions">
 {% if coverage_page > 1 %}<a href="?coverage_page={{ coverage_page - 1 }}#coverage">Previous coverage gaps</a>{% endif %}

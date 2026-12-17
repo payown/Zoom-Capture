@@ -7,14 +7,17 @@ import secrets
 import time
 from urllib.parse import urlencode
 
-from flask import Blueprint, current_app, jsonify, render_template, request, session
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, session
 
 from config_manager import ConfigError, validate_dropbox_folder
+from dropbox_api import SCOPES
 
 
 dropbox_web = Blueprint("dropbox", __name__)
-SCOPES = "account_info.read files.metadata.read files.content.write"
 CLEAR_FLOW = {"oauth_owner": "", "oauth_verifier": "", "oauth_expiry": 0}
+TUNNEL_ORIGIN = "http://localhost:5500"
+CALLBACK_PATH = "/oauth/dropbox/callback"
+CALLBACK_URI = TUNNEL_ORIGIN + CALLBACK_PATH
 
 
 def config():
@@ -29,8 +32,13 @@ def fields():
     return request.get_json(silent=True) if request.is_json else request.form
 
 
-def session_binding():
-    return hashlib.sha256(session["csrf_token"].encode()).hexdigest()
+def session_binding(mode, state):
+    # Only the digest of the state is persisted, bound to this login and flow.
+    return hashlib.sha256(f"dropbox:{mode}:{session['login_id']}:{state}".encode()).hexdigest()
+
+
+def browser_origin():
+    return request.host_url == TUNNEL_ORIGIN + "/"
 
 
 def verify_account(stored, received):
@@ -41,8 +49,20 @@ def verify_account(stored, received):
 @dropbox_web.get("/dropbox")
 def page():
     page_number = max(1, min(request.args.get("page", 1, type=int), 10_000_000))
-    return render_template("dropbox.html", dropbox=config().get_dropbox(),
+    return render_template("dropbox.html", dropbox=config().get_dropbox(), callback_uri=CALLBACK_URI,
+                           tunnel_origin=TUNNEL_ORIGIN, browser_origin=browser_origin(),
                            report=archive().status(offset=(page_number - 1) * 100), page_number=page_number)
+
+
+@dropbox_web.get(CALLBACK_PATH)
+def callback():
+    if not browser_origin():
+        abort(400)
+    # Cross-site navigation can omit the Strict session cookie. Do not generate
+    # a new anonymous CSRF/session cookie here and overwrite the owner's login.
+    # This fixed page reads no config or callback parameters. Its same-origin
+    # script removes the query and completes through the protected POST route.
+    return current_app.jinja_env.get_template("dropbox_return.html").render()
 
 
 @dropbox_web.get("/api/dropbox/status")
@@ -56,19 +76,28 @@ def status():
 @dropbox_web.post("/api/dropbox/authorization")
 def authorization():
     data = fields()
+    mode = data.get("mode", "manual")
+    if mode not in ("browser", "manual") or "redirect_uri" in data:
+        raise ConfigError("Choose a Dropbox connection method on the Dropbox page.")
+    if mode == "browser" and not browser_origin():
+        raise ConfigError("Sign in at http://localhost:5500 through your SSH tunnel and start again.")
     key = data.get("app_key", "")
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{5,128}", key):
         raise ConfigError("Enter the app key from your Dropbox app settings.")
     verifier = secrets.token_urlsafe(64)
+    state = secrets.token_urlsafe(32) if mode == "browser" else ""
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     saved = config().update_dropbox({
-        "app_key": key, "oauth_verifier": verifier, "oauth_owner": session_binding(),
+        "app_key": key, "oauth_verifier": verifier, "oauth_owner": session_binding(mode, state),
         "oauth_expiry": int(time.time()) + 600,
     }, revision=data.get("revision"))
-    url = "https://www.dropbox.com/oauth2/authorize?" + urlencode({
+    params = {
         "client_id": key, "response_type": "code", "token_access_type": "offline",
-        "code_challenge_method": "S256", "code_challenge": challenge, "scope": SCOPES,
-    })
+        "code_challenge_method": "S256", "code_challenge": challenge, "scope": SCOPES, "force_reapprove": "true",
+    }
+    if mode == "browser":
+        params.update(state=state, redirect_uri=CALLBACK_URI)
+    url = "https://www.dropbox.com/oauth2/authorize?" + urlencode(params)
     return jsonify(revision=saved["revision"], authorization_url=url)
 
 
@@ -78,19 +107,36 @@ def connect():
 
     data = fields()
     stored = config().get_dropbox(secrets=True)
-    if stored["revision"] != data.get("revision"):
+    mode = data.get("mode", "manual")
+    if mode not in ("browser", "manual") or "redirect_uri" in data:
+        raise ConfigError("Start a new connection from the Dropbox page.")
+    state = data.get("state", "")
+    if mode == "browser" and (not browser_origin() or not isinstance(state, str)
+                              or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", state)
+                              or set(data) - {"mode", "state", "code", "error"}):
+        raise ConfigError("This Dropbox return could not be matched. Start a new connection through the tunnel.")
+    if mode == "manual" and (state or stored["revision"] != data.get("revision")):
         raise ConfigError("Dropbox settings changed. Prepare a new authorization.")
     if (not stored["oauth_verifier"] or stored["oauth_expiry"] <= time.time()
-            or not secrets.compare_digest(stored["oauth_owner"], session_binding())):
+            or not secrets.compare_digest(stored["oauth_owner"], session_binding(mode, state))):
         raise ConfigError("Prepare a new Dropbox authorization in this signed-in session.")
     code = data.get("code", "")
-    if not isinstance(code, str) or not code.isascii() or not 1 <= len(code.strip()) <= 2048:
+    valid_code = isinstance(code, str) and re.fullmatch(r"[!-~]{1,2048}", code.strip())
+    if mode == "manual" and not valid_code:
         raise ConfigError("Enter the one-time authorization code from Dropbox.")
     # Claim the verifier before exchanging the single-use code. A disconnect or
     # fresh authorization during the network request invalidates its final save.
-    claimed = config().update_dropbox(CLEAR_FLOW, revision=data.get("revision"))
+    owner = hashlib.sha256(session["login_id"].encode()).hexdigest()
+    claimed = config().update_dropbox(CLEAR_FLOW, revision=stored["revision"], owner_session=owner)
+    if "error" in data:
+        if mode == "browser" and data.get("error") == "access_denied" and "code" not in data:
+            raise ConfigError("Dropbox authorization was declined. Return to Dropbox settings to try again.")
+        raise ConfigError("Dropbox could not complete authorization. Review the app registration and start again.")
+    if not valid_code:
+        raise ConfigError("A valid one-time code is required. Start a new Dropbox authorization.")
     try:
-        grant = DropboxClient.exchange_code(stored["app_key"], code.strip(), stored["oauth_verifier"])
+        grant = DropboxClient.exchange_code(stored["app_key"], code.strip(), stored["oauth_verifier"],
+                                            redirect_uri=CALLBACK_URI if mode == "browser" else None)
     except DropboxError as exc:
         raise ConfigError(f"{exc} Reload this page and prepare a new authorization.") from None
     verify_account(stored, grant.get("account_id"))
@@ -98,8 +144,9 @@ def connect():
         raise ConfigError("Dropbox did not issue an offline grant. Prepare a new authorization.")
     saved = config().update_dropbox({
         "account_id": grant["account_id"], "refresh_token": grant["refresh_token"],
-    }, revision=claimed["revision"])
-    return jsonify(revision=saved["revision"], message="Dropbox connected. Review the destination and upload settings.")
+    }, revision=claimed["revision"], owner_session=owner)
+    return jsonify(revision=saved["revision"], account_id=saved["account_id"],
+                   message="Dropbox connected. Review the account and test the destination in Dropbox settings.")
 
 
 @dropbox_web.post("/api/dropbox/disconnect")
@@ -137,7 +184,9 @@ def test_connection():
     write = data.get("write") is True
     info = inspect_folder(config().get_dropbox(secrets=True), root, write)
     msg = "Verified write access. The test file is in the destination folder." if write else "Account and destination are accessible."
-    return jsonify(message=msg, used=info.get("used"), allocated=info.get("allocated"))
+    return jsonify(message=msg, account_id=info.get("account_id"), verified_email=info.get("verified_email"),
+                   destination=root or "App access root",
+                   used=info.get("used"), allocated=info.get("allocated"))
 
 
 @dropbox_web.post("/api/dropbox/settings")

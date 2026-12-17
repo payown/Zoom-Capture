@@ -22,20 +22,20 @@ Use your authorized SSH login to the Docker host. An operator with host-level co
 
    ```sh
    cd /opt/zoom-capture
-   docker compose --env-file deployment.env stop zoom-capture
-   docker compose --env-file deployment.env ps --all
+   sudo docker compose --env-file deployment.env stop zoom-capture
+   sudo docker compose --env-file deployment.env ps --all
    ```
 
 2. Run the recovery command in that same terminal. Keep standard input and standard error attached to the terminal. Enter the new passphrase (12–1024 characters), press Enter, then repeat it. The terminal announces each prompt and suppresses input echo. A mismatch, Ctrl+C or unavailable echo protection leaves the existing verifier in place. A running writer or backup must release ownership before recovery can proceed.
 
    ```sh
-   docker compose --env-file deployment.env run --rm --no-deps zoom-capture reset-owner-password
+   sudo docker compose --env-file deployment.env run --rm --no-deps zoom-capture reset-owner-password
    ```
 
 3. After the success message, restart the configured service and reconnect using the tunnel or approved HTTPS endpoint.
 
    ```sh
-   docker compose --env-file deployment.env up -d --no-build --wait
+   sudo docker compose --env-file deployment.env up -d --no-build --wait
    ```
 
 4. Sign in with the new passphrase and inventory the account and archive state. Previous web sessions require fresh sign-in. Take a new protected backup after the change. Older snapshots contain their previous password verifier, so repeat recovery on a stopped restored installation before reopening access.

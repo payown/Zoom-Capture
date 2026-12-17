@@ -41,8 +41,8 @@ sbom = json.loads(path.read_text())
 for name, version, url, sha256 in [
     ("ffmpeg", "9.1", "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
      "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"),
-    ("sqlite", "3.54.1", "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
-     "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"),
+    ("sqlite", "3.55.0", "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+     "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"),
 ]:
     purl = f"pkg:generic/{name}@{version}"
     sbom["components"].append({

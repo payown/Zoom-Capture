@@ -25,7 +25,7 @@ trap cleanup EXIT
 
 cd "$(git rev-parse --show-toplevel)"
 revision=$(git rev-parse --verify HEAD)
-epoch=1796079600
+epoch=1797462000
 engine='moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c'
 mkdir "$work/context"
 git -c tar.umask=0022 archive "$revision" | tar --same-permissions -xf - -C "$work/context"

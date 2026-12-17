@@ -8,16 +8,16 @@ docker compose --env-file deployment.env exec -T zoom-capture python service.py 
 docker compose --env-file deployment.env exec -T zoom-capture python container_runtime.py health
 ```
 
-A zero runtime exit status means the image meets the **staging** checks. A nonempty `blockers` array fails the check and prevents service startup. Review `upstream_version_review` and `staging_tls_disposition` separately before approving production. Run qualification for each replacement image, including a rebuild from the same application revision.
+A zero runtime exit status means the image meets the **staging** checks. A nonempty `blockers` array fails the check and prevents service startup. Require an empty `upstream_version_review` array. The December 17 candidate removes the OpenSSL 3.5.9 staging exception. Run qualification for each replacement image, including a rebuild from the same application revision.
 
 ## Build inputs
 
 | Component | Pinned input or check |
 | --- | --- |
 | Base | Official `python:3.13.18-slim-trixie` multi-architecture manifest `sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7`. The index includes Linux AMD64 and ARM64. See the [test results](CONTAINER-TEST-RESULTS.md) for executed targets. |
-| Operating system | Debian 13. OS installation upgrades the base packages from signed Debian and Debian Security snapshots dated 2026-11-30 23:00 UTC. Package signature verification remains enabled. Historical index expiry is disabled only for those snapshot sources. |
+| Operating system | Debian 13. OS installation upgrades the base packages from signed Debian and Debian Security snapshots dated 2026-12-16 23:00 UTC. Package signature verification remains enabled. Historical index expiry is disabled only for those snapshot sources. |
 | Python application packages | Binary wheels exclusively, exact pins and SHA-256 from `requirements-wheels.txt`. The build runs `pip check`, then removes pip and ensurepip, including their bundled dependencies. Waitress uses one process and multiple HTTP threads. |
-| SQLite | Build stage compiles the official 3.54.1 amalgamation. SHA-256 `0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9`; vendor SHA3-256 `92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30`. Runtime contains the shared library and excludes the build compiler. Python must load exactly 3.54.1 with serialized threading. |
+| SQLite | Build stage compiles the official 3.55.0 amalgamation. SHA-256 `c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782`; vendor SHA3-256 `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. Runtime contains the shared library and excludes the build compiler. Python must load exactly 3.55.0 with serialized threading. |
 | FFmpeg | Official 9.1 signed source distribution, SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`. Limited MOV demuxing, audio decoding, sample generation and hashing. The runtime includes `ffmpeg` and `ffprobe`. Qualification inventories the binary digest, build flags and audio decoders and checks for AAC, ALAC, MOV input, PCM output and streamhash. |
 | TLS | Inventory reports CPython's loaded OpenSSL and the separate OpenSSL embedded in the pinned PyCA wheel. Both must be checked for each image. |
 
@@ -76,6 +76,8 @@ The build uses the signed snapshot's package relationships and dpkg's dependency
 Debian slim retains the ABI used by the locked manylinux wheels on AMD64 and ARM64. Alpine uses musl, requiring a separate two-architecture wheel and native validation exercise. Distroless Debian removes shell utilities and has a different Python distribution. Migrating would require replacing the documented diagnostics and requalifying the Python extension and recovery tooling. Copying a manually selected set of libraries into an empty root also risks losing package identity, load-on-demand modules and CA data. Keep the managed Debian filesystem and compare future alternatives on measured reliability, size and reachability. [Official Python variants](https://hub.docker.com/_/python) · [Distroless images](https://github.com/GoogleContainerTools/distroless)
 
 ## TLS qualification on December 2, 2026
+
+The [independent OpenSSL reachability assessment](OPENSSL-REACHABILITY.md) maps the affected API to the two qualified libraries, reviews the full 3.5.10 release and records a time-limited exception proposal for operator decision.
 
 | Loaded library | Maintained package evidence | Decision |
 |---|---|---|

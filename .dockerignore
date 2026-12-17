@@ -32,6 +32,8 @@ templates/**
 !templates/base.html
 !templates/dashboard.html
 !templates/dropbox.html
+!templates/getting_started.html
+!templates/dropbox_return.html
 !templates/login.html
 !templates/logs.html
 !templates/manual_run.html
@@ -49,6 +51,7 @@ static/js/**
 !static/js/app.js
 !static/js/auth.js
 !static/js/dropbox.js
+!static/js/dropbox-return.js
 !static/js/jobs.js
 !static/js/logs.js
 !static/js/settings.js

@@ -2,16 +2,23 @@
 
 Create and activate an internal Server-to-Server OAuth app for each Zoom account. The account owner or an administrator with appropriate Marketplace and recording privileges must configure its scopes. Copy the Account ID, Client ID and Client Secret into the dashboard's account form on a trusted connection. Cloud recording and audio-only recording must be enabled for the intended hosts if M4A files are expected. [Zoom internal apps](https://developers.zoom.us/docs/internal-apps/) · [Server-to-Server OAuth](https://developers.zoom.us/docs/internal-apps/s2s-oauth/)
 
+The dashboard includes these directions on Accounts under **Set up a Zoom app and choose recording permissions**. During offline inspection, review the instructions and leave live credential entry on hold. After runtime qualification and operator approval:
+
+1. Sign in to Zoom with permission to view and edit Server-to-Server OAuth apps and grant the needed administrator scopes. In the Marketplace, select Developers, open Created Apps, then use the plus control beside Developer and choose Build an app. Select **Server-to-Server OAuth** and Create. [Zoom Marketplace](https://marketplace.zoom.us/) · [Official creation steps and required role permissions](https://developers.zoom.us/docs/internal-apps/create/)
+2. In **App Credentials** locate Account ID, Client ID and Client Secret. Fill in the required app information and developer contact. Leave event subscriptions off. Open Scopes, add the permissions below and activate the app under Activation.
+3. In Zoom Capture choose **Accounts → Add Account**. Give the account a recognizable local name, enter its three credentials, choose hosts and save. Repeat for additional Zoom accounts. The service obtains a short-lived account token when it needs one.
+4. Choose **Test connection** for each enabled account. Review the number of host lists checked. An empty list for today can be valid. If authentication fails, check the app is active and that all three credentials belong to it. If listing fails, check the host ID, grants and app owner's role. Retest after an edit. Use one known meeting date for the first controlled download, then review the local receipt in Archive.
+
 ## Choose recording hosts
 
 **Selected hosts** accepts explicit Zoom user IDs or email addresses for that account. Prefer stable user IDs where possible. **All active hosts** enumerates the account's active users and pages through their recording lists. Disabled accounts are excluded. Deactivated, deleted, transferred or renamed hosts require an administrator to review the roster and Zoom retention rules. An upgrade requires an explicit coverage selection for each legacy account. [Zoom Users API](https://developers.zoom.us/docs/api/users/) · [Making Zoom API requests](https://developers.zoom.us/docs/api/using-zoom-apis/)
 
-| Granular scope | When the application uses it |
-|---|---|
-| `cloud_recording:read:list_user_recordings:admin` | Discover and test recording reads for the chosen hosts. |
-| `cloud_recording:read:list_recording_files:admin` | Read the occurrence's recording files, including separate participant audio, confirm missing file sizes and refresh expired download links. |
-| `user:read:list_users:admin` | Enumerate the roster for All active hosts. |
-| `meeting:read:list_past_participants:admin` | Collect optional attendance after archival, only when the administrator enables it. |
+| Granular scope | Application GET endpoint | When used |
+|---|---|---|
+| `cloud_recording:read:list_user_recordings:admin` | `/users/{userId}/recordings` | Discover and test recording reads for the chosen hosts. |
+| `cloud_recording:read:list_recording_files:admin` | `/meetings/{meetingId}/recordings` | Read the occurrence's recording files, including separate participant audio, confirm missing file sizes and refresh expired download links. |
+| `user:read:list_users:admin` | `/users` | Enumerate the roster for All active hosts. |
+| `meeting:read:list_past_participants:admin` | `/past_meetings/{meetingId}/participants` | Collect optional attendance after archival, only when the administrator enables it. |
 
 Review the current Marketplace permissions for your account and reactivate the app after changing its grants. Existing classic grants may cover equivalent operations. A successful token grant establishes authentication. The connection test additionally checks whether the intended hosts' recording lists can be read. Media retrieval, CDN redirects and occurrence-specific recovery require actual staging recordings to verify. [Zoom granular scope mapping](https://developers.zoom.us/docs/integrations/oauth-scopes-granular/) · [Meetings and Cloud Recording API](https://developers.zoom.us/docs/api/meetings/)
 

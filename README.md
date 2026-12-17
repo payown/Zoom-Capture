@@ -6,7 +6,7 @@ Zoom Capture archives M4A cloud recordings from selected hosts across Zoom accou
 
 For a fresh staging installation use Docker Compose. One non-root service runs the dashboard and scheduler. Configuration, keys, history, pending work, logs and recordings survive replacement in private host directories. Local archival works independently. The optional Dropbox destination verifies each uploaded file and keeps local copies by default.
 
-Start with the [Docker quick start](docs/docker/QUICK-START.md), [installation guide](docs/docker/INSTALLATION.md), [Dropbox setup](docs/docker/DROPBOX-SETUP.md) and [current release gates](docs/docker/RELEASE-BLOCKERS.md).
+Start with the [Docker quick start](docs/docker/QUICK-START.md), [installation guide](docs/docker/INSTALLATION.md), [Dropbox setup](docs/docker/DROPBOX-SETUP.md), [RackNerd encrypted backup and restore](docs/docker/RACKNERD-RECOVERY.md) and [current release gates](docs/docker/RELEASE-BLOCKERS.md).
 
 ## Install and start a native service
 
@@ -20,7 +20,7 @@ The default recent window is seven UTC dates. A rotating historical sweep revisi
 
 ## Operating the service
 
-The supported entry point owns a local Waitress server and one coordinated scheduler. Service templates for [systemd](services/zoom-archival.service) and [launchd](services/zoom-archival.plist) assume a dedicated service user. A remote dashboard requires a configured TLS reverse proxy. Keep environment files, secret keys, SQLite sidecars, backups, logs and recordings outside version control. [Configuration and recovery](docs/remediation-round-2/MIGRATION-VALIDATION.md)
+The supported entry point owns a local Waitress server and one coordinated scheduler. Service templates for [systemd](services/zoom-archival.service) and [launchd](services/zoom-archival.plist) assume a dedicated service user. For SSH-only administration, forward a local loopback port to the dashboard. The browser-based Dropbox return uses localhost port 5500. [Tunnel setup](docs/docker/DROPBOX-SETUP.md#connect-through-the-private-tunnel) Keep environment files, secret keys, SQLite sidecars, backups, logs and recordings outside version control. [Configuration and recovery](docs/remediation-round-2/MIGRATION-VALIDATION.md)
 
 Stop scheduling pauses automatic dispatch. Current work can finish. Start scheduling resumes it. Attendance expiration and status maintenance continue while paused. The Dashboard shows unresolved discovery intervals and the Archive page lists unverified media. `python service.py --state-dir <private-directory> scan-archive` refreshes physical inventory. `recover-archive` attempts recovery using local files and receipts without contacting Zoom. Each archive root belongs to one installation. [Recording evidence](docs/remediation-round-2/RECORDING-INTEGRITY.md) · [Recovery and relocation](docs/remediation-round-2/RECOVERY-VALIDATION.md)
 

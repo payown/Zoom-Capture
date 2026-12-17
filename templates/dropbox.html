@@ -6,14 +6,24 @@
 <p>Zoom Capture keeps recordings in the local archive by default. Dropbox receives verified copies when uploads are enabled.</p>
 <div id="dropboxControls" data-revision="{{ dropbox.revision }}">
 <section class="panel" aria-labelledby="connectionHeading"><h2 id="connectionHeading">Connection</h2>
-<p id="connectionState">{{ "Connected" if dropbox.connected else "Disconnected" }}</p>
-<p>Use a scoped Dropbox app with public clients enabled. Choose App Folder for a dedicated folder under Apps, or Full Dropbox for an existing folder elsewhere in your account. Enable account_info.read, files.metadata.read and files.content.write.</p>
+<p id="connectionState">{% if dropbox.connected %}Grant saved for Dropbox account {{ dropbox.account_id }}. Check the connection to confirm current access.{% else %}Disconnected{% endif %}</p>
+<p>Sign in to Dropbox in your browser to authorize unattended uploads. Enter your Dropbox password only on Dropbox’s website.</p>
+<details><summary>Register a Dropbox application for this installation</summary>
+<ol><li>Open the <a href="https://www.dropbox.com/developers/apps">Dropbox App Console</a>. Choose Create app, Scoped access and App folder. Choose a unique name and create the app. App folder limits access to its own folder under Apps. Choose Full Dropbox only if you need a destination elsewhere in your personal Dropbox.</li>
+<li>On Permissions, enable <code>account_info.read</code> for identity and quota, <code>files.metadata.read</code> for folder and receipt checks, and <code>files.content.write</code> for uploads. Submit the changes.</li>
+<li>On Settings, under OAuth 2, enable Allow public clients for PKCE. Under Redirect URIs enter <code>{{ callback_uri }}</code> exactly and choose Add. Copy the App key from Settings into the field below. Leave the app secret in Dropbox.</li>
+<li>Keep the SSH tunnel open. Open <a href="{{ tunnel_origin }}/dropbox">Dropbox settings at localhost port 5500</a> and sign in there before starting. Keep the same browser and hostname until Dropbox returns. <a href="https://docs.dropboxapi.com/dropbox-api/docs/get-started/authorization">Dropbox authorization reference</a></li></ol></details>
 <form id="prepareDropbox" method="post" action="/api/dropbox/authorization">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 <label for="dropboxKey">Dropbox app key</label>
-<input id="dropboxKey" name="app_key" required maxlength="128" value="{{ dropbox.app_key }}" autocomplete="off" aria-describedby="keyHint">
+<input id="dropboxKey" name="app_key" required minlength="5" maxlength="128" value="{{ dropbox.app_key }}" autocomplete="off" aria-describedby="keyHint">
 <p id="keyHint">Use the app key on the Dropbox app’s Settings tab. Keep the app secret in Dropbox.</p>
-<button {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Prepare authorization</button></form>
+{% if not browser_origin %}<p id="tunnelHint">Browser return requires <a href="{{ tunnel_origin }}/dropbox">the dashboard at localhost port 5500</a> through the SSH tunnel. Sign in there or use the one-time code option below.</p>{% endif %}
+<button id="connectDropboxBrowser" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% elif not browser_origin %}disabled aria-describedby="tunnelHint"{% endif %}>{{ "Reauthorize Dropbox" if dropbox.connected else "Connect to Dropbox" }}</button>
+</form>
+<details id="manualDropbox"><summary>Use a one-time code instead</summary>
+<p>Use this option when the browser cannot return through the tunnel. Enter your app key above, prepare the authorization, then open the Dropbox link. Complete the connection within ten minutes.</p>
+<button form="prepareDropbox" id="prepareManual" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Prepare authorization</button>
 <div id="authorizationSteps" hidden>
 <p><a id="authorizeDropbox" target="_blank" rel="noopener noreferrer">Authorize in Dropbox (opens a new tab)</a>. Copy the one-time code from Dropbox, then return here within ten minutes.</p>
 <form id="connectDropbox" method="post" action="/api/dropbox/connect">
@@ -21,7 +31,9 @@
 <label for="dropboxCode">One-time Dropbox authorization code</label>
 <input type="password" id="dropboxCode" name="code" autocomplete="off" maxlength="2048" required>
 <button>Complete connection</button></form></div>
+<a id="restartDropbox" hidden href="/dropbox">Reload Dropbox settings to start a fresh authorization</a></details>
 <button id="disconnectDropbox" type="button" class="secondary" {% if not dropbox.connected %}disabled{% endif %}>Disconnect Dropbox and pause uploads</button>
+<p>Disconnect removes the local grant and pauses future uploads. A transfer already running may finish. To revoke access at Dropbox, remove the app in <a href="https://www.dropbox.com/account/connected_apps">Dropbox connected apps</a>.</p>
 </section>
 <section class="panel" aria-labelledby="policyHeading"><h2 id="policyHeading">Destination and local retention</h2>
 <form id="dropboxSettings" method="post" action="/api/dropbox/settings">
@@ -30,7 +42,7 @@
 <input id="dropboxRoot" name="root" value="{{ dropbox.root }}" maxlength="1000" aria-describedby="rootHint">
 <p id="rootHint">Enter an existing folder beginning with /, for example /Recordings. Leave blank for the root of the app’s permitted space. New queue entries use this destination.</p>
 <p><button id="testDropbox" class="secondary" type="button" {% if config.OFFLINE_INSPECTION %}disabled aria-describedby="offlineInspection"{% endif %}>Check connection, folder and space</button></p>
-<p><button id="writeDropbox" class="secondary" type="button" aria-describedby="writeHint" {% if config.OFFLINE_INSPECTION %}disabled{% endif %}>Verify write access with a test file</button>
+<p><button id="writeDropbox" class="secondary" type="button" aria-describedby="writeHint{% if config.OFFLINE_INSPECTION %} offlineInspection{% endif %}" {% if config.OFFLINE_INSPECTION %}disabled{% endif %}>Verify write access with a test file</button>
 <span id="writeHint">This creates a small test file in the selected folder. You may remove it yourself.</span></p>
 <label class="choice"><input name="enabled" type="checkbox" {% if dropbox.enabled %}checked{% endif %}> Enable Dropbox uploads</label>
 <label for="retentionMode">Verified local recording copies</label>
@@ -45,6 +57,7 @@
 <button>Save Dropbox settings</button></form></section>
 </div>
 <section class="panel" aria-labelledby="queueHeading"><h2 id="queueHeading">Upload queue and verification</h2>
+<p>Pending recordings still need a verified Dropbox copy. A verified receipt records the remote file identity, size and content hash checked against the local recording.</p>
 <div class="actions">
 <button type="button" id="refreshDropbox" class="secondary">Refresh status</button>
 <label><input type="checkbox" id="followDropbox"> Announce queue changes every 15 seconds</label>

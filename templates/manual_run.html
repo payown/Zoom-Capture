@@ -2,10 +2,13 @@
 {% block title %}Manual Run · Zoom Capture{% endblock %}
 {% block scripts %}<script src="/static/js/jobs.js" defer></script>{% endblock %}
 {% block content %}<h1>Manual Run</h1>
+<p>For a first download, select one enabled account and the UTC date of a known meeting. The job searches the host selection saved on that account.</p>
 <form id="manualRunForm" class="panel"><fieldset><legend>Recording window</legend>
 <label class="choice"><input type="radio" name="mode" value="single" checked> Single UTC meeting date</label>
 <label class="choice"><input type="radio" name="mode" value="history"> Search configured history</label>
 <label class="choice"><input type="radio" name="mode" value="reconcile"> Reconcile and retry pending recordings</label>
+<details><summary>Which recording window should I use?</summary><p>A single date limits discovery to meetings that started on that UTC date.
+Search configured history covers the historical window in Settings. Reconciliation revisits recent dates, rotates through older dates and retries unresolved work.</p></details>
 <div class="field" id="dateField"><label for="targetDate">Recording date (UTC)</label><input type="date" id="targetDate" value="{{ yesterday }}" required></div>
 </fieldset><fieldset><legend>Accounts to process</legend>
 <label class="choice"><input type="checkbox" id="selectAll"> All enabled accounts</label>

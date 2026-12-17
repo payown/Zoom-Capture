@@ -74,11 +74,11 @@ function display(status) {
         if (byId("pendingSchedule").textContent !== waiting) byId("pendingSchedule").textContent = waiting;
         const maintenance = status.attendance_maintenance;
         byId("retentionState").textContent = maintenance?.fault ||
-            (maintenance?.last_success ? "Attendance expiration last checked " + dateText(maintenance.last_success) + "." :
-                "Attendance expiration has no recorded maintenance check.");
+            (maintenance?.last_success ? "Last check for attendance records past their retention period: " + dateText(maintenance.last_success) + "." :
+                "No check for expired attendance records has been recorded.");
         showCoverage(status);
         setUnavailable(byId("startClock"), offlineInspection || Boolean(status.scheduler_active));
-        setUnavailable(byId("stopClock"), !status.scheduler_active && !status.scheduler_error);
+        setUnavailable(byId("stopClock"), offlineInspection || (!status.scheduler_active && !status.scheduler_error));
     }
     const key = job ? job.job_id + "/" + job.state : "";
     const activeAccounts = job?.current_account || status.current_account || "";

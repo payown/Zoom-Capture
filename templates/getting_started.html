@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Getting Started · Zoom Capture{% endblock %}
+{% macro milestone(title, requirement, status) -%}
+<li><h2>{{ title }}</h2><p><strong>{{ requirement }}</strong> · {{ status }}</p><p>{{ caller() }}</p></li>
+{%- endmacro %}
+{% block content %}
+<h1>Getting Started</h1>
+<p>Return to this checklist at any time. Status comes from this installation’s settings, jobs and receipts.
+Use the main navigation to work in any order.</p>
+<ol class="setup-steps">
+{% call milestone("Administrator account", "Required", "Enrolled and signed in") %}
+Your passphrase protects recordings, account settings and job history. Use the private SSH tunnel each time you
+<a href="/">open the dashboard</a>. Sign out when finished.
+{% endcall %}
+{% call milestone("Runtime readiness", "Required", "Offline inspection" if config.OFFLINE_INSPECTION else "Provider-capable runtime") %}
+Check the installed software before giving it live credentials. Review
+<a href="/settings#runtimeHelp">runtime checks and the provider approval process</a>.
+{% endcall %}
+{% call milestone("Local archive", "Required", "Archive directory accessible" if archive_available else "Archive directory needs attention") %}
+Choose where verified recordings will live. <a href="/settings#storageSettings">Review storage and test both directories</a>.
+If a path fails, check the service user's permissions and available disk space.
+{% endcall %}
+{% call milestone("Backup and restoration", "Required before live use", "Restore drill requires operator verification") %}
+Keep the administrator account, keys, database and recordings recoverable after a disk failure.
+<a href="/settings#backupHelp">Prepare an encrypted off-server backup and restore drill</a>.
+{% endcall %}
+{% call milestone("Zoom accounts and recording hosts", "Required", covered|string ~ " of " ~ enabled|string ~ " enabled accounts have recording hosts selected") %}
+After live configuration is approved, add a Zoom app for each account you intend to archive.
+<a href="/accounts#zoomGuide">Set up a Zoom account and choose its hosts</a>.
+{% endcall %}
+{% call milestone("Dropbox destination", "Optional for local archival", "Grant saved" if dropbox.connected else "Disconnected") %}
+To keep a second copy, <a href="/dropbox">review Dropbox app registration, connect and select a folder</a>.
+Keep local copies while testing. You can skip both Dropbox steps for a local-only archive.
+{% endcall %}
+{% call milestone("Provider connection tests", "Required for each provider in use", tests_passed|string ~ " of " ~ enabled|string ~ " enabled Zoom accounts passed their last recording list test") %}
+{% if config.OFFLINE_INSPECTION %}Tests are paused during offline inspection. {% endif %}
+When authorized, <a href="/accounts#accountsTable">test each intended Zoom account</a> and, if connected,
+<a href="/dropbox">test the Dropbox account and destination</a>. Repeat after changing credentials or access.
+{% endcall %}
+{% call milestone("First controlled download", "Required before scheduling", "A manual single-date download is recorded" if manual_download else "No manual single-date download recorded") %}
+Use one approved test host with a known cloud recording. <a href="/manual-run">Choose its UTC meeting date and start a manual run</a>.
+Review its job result and compare the downloaded files with the expected recording. {% if config.OFFLINE_INSPECTION %}Starting a run is paused during offline inspection.{% endif %}
+{% endcall %}
+{% call milestone("Local archive integrity", "Required", verified|string ~ " verified local recordings at the last content check") %}
+<a href="/archive">Find the test recording in Archive</a>, check its identity and verified size, and listen to a sample privately.
+Keep any recovery candidates until you resolve their status.
+{% endcall %}
+{% call milestone("Dropbox upload verification", "Required if using Dropbox", remote_receipts|string ~ " verified upload receipts for the configured destination") %}
+Once authorized, <a href="/dropbox#queueHeading">check the upload queue and verification receipt</a> for your test recording.
+Confirm the expected file and hash before relying on the second copy.
+{% endcall %}
+{% call milestone("Scheduled runs", "Optional for manual-only use", scheduler_state) %}
+The daily time is {{ settings.run_time }} in {{ settings.timezone }}. <a href="/settings#discoverySettings">Review the schedule and lookback</a>.
+After acceptance, <a href="/#scheduling">start scheduling or check its next run</a>.
+{% endcall %}
+{% call milestone("Production readiness", "Required for routine live operation", "Operator review required") %}
+Confirm runtime approval, off-server restore, recording coverage, file integrity and screen-reader workflows.
+<a href="/#coverage">Review coverage gaps and service health</a>. Record the decision for this image and host before enabling routine operation.
+{% endcall %}
+</ol>
+{% endblock %}
