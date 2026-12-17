@@ -6,6 +6,13 @@ from runtime_check import journal_mode, review_items
 
 
 class NativeRuntimeTests(unittest.TestCase):
+    def test_resolver_option_in_file_or_environment(self):
+        from container_runtime import resolver_disables_aaaa
+
+        self.assertTrue(resolver_disables_aaaa("nameserver 127.0.0.11\noptions ndots:0 no-aaaa", ""))
+        self.assertTrue(resolver_disables_aaaa("", "rotate no-aaaa"))
+        self.assertFalse(resolver_disables_aaaa("options rotate # no-aaaa\n; options no-aaaa", ""))
+
     def test_wal_fix_on_named_backports_and_later_releases(self):
         for version in [(3, 44, 5), (3, 45, 0), (3, 49, 1), (3, 50, 6), (3, 51, 2)]:
             with self.subTest(version=version):

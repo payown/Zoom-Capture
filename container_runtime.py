@@ -31,6 +31,15 @@ LOCK = ".zoom-capture-service.lock"
 MOUNT_TYPES = {"ext4", "xfs", "btrfs"}
 
 
+def resolver_disables_aaaa(config, options):
+    """Detect glibc's no-aaaa resolver option (CVE-2026-148716)."""
+    for line in config.splitlines():
+        fields = re.split(r"[#;]", line, maxsplit=1)[0].split()
+        if fields[:1] == ["options"] and "no-aaaa" in fields[1:]:
+            return True
+    return "no-aaaa" in options.split()
+
+
 class ContainerError(RuntimeError):
     """Operator-safe diagnostic."""
 
@@ -158,6 +167,11 @@ def qualify(*, inspect_installation=True):
     result["revision"] = os.environ.get("ZOOM_CAPTURE_REVISION", "unknown")
     result["upstream_version_review"] = review_items(result)
     problems = set(result["upstream_version_review"])
+    result["resolver_no_aaaa"] = resolver_disables_aaaa(
+        Path("/etc/resolv.conf").read_text(), os.environ.get("RES_OPTIONS", "")
+    )
+    if result["resolver_no_aaaa"]:
+        problems.add("unsafe no-aaaa resolver option")
     # Load the same CA file that Requests selects for its default HTTPS adapter.
     context = create_urllib3_context()
     context.load_verify_locations(cafile=requests_ca_bundle())
@@ -173,6 +187,11 @@ def qualify(*, inspect_installation=True):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "journal.db"
         with closing(sqlite3.connect(path)) as db:
+            result["sqlite_fts5"] = bool(db.execute(
+                "SELECT sqlite_compileoption_used('ENABLE_FTS5')"
+            ).fetchone()[0])
+            if result["sqlite_fts5"]:
+                problems.add("SQLite FTS5 enabled")
             configure_journal(db)
             with db:
                 db.execute("CREATE TABLE probe(value INTEGER)")
